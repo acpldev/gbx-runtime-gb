@@ -682,10 +682,10 @@ mod tests {
 
     fn sample_providers() -> ProvidersResponse {
         ProvidersResponse {
-            active: "qoder-yuwenhaibo@foxmail.com".to_string(),
+            active: "qoder-user@example.com".to_string(),
             providers: vec![
                 ProviderSummary {
-                    name: "qoder-yuwenhaibo@foxmail.com".to_string(),
+                    name: "qoder-user@example.com".to_string(),
                     kind: "oauth".to_string(),
                     protocol: "Qoder".to_string(),
                     plan: "Qoder".to_string(),
@@ -791,17 +791,14 @@ mod tests {
     fn stage2_uses_display_names_and_filters_only_on_model_token() {
         let providers = sample_providers();
         let live = live_models_state();
-        // Typing "u" after provider containing "u" ("yuwenhaibo") must filter strictly by model name/id.
-        let items = suggest_args_from(&providers, &live, "qoder-yuwenhaibo@foxmail.com u").unwrap();
+        // Typing "u" after provider containing "u" ("user") must filter strictly by model name/id.
+        let items = suggest_args_from(&providers, &live, "qoder-user@example.com u").unwrap();
         let displays: Vec<&str> = items.iter().map(|i| i.display.as_str()).collect();
         assert_eq!(displays, vec!["Auto (current)", "Ultimate", "Sonus"]);
         // Ultimate supports reasoning effort -> trailing space chains to Stage 3.
-        assert_eq!(
-            items[1].insert_text,
-            "qoder-yuwenhaibo@foxmail.com Ultimate "
-        );
+        assert_eq!(items[1].insert_text, "qoder-user@example.com Ultimate ");
         // Auto does not support effort -> submits directly.
-        assert_eq!(items[0].insert_text, "qoder-yuwenhaibo@foxmail.com Auto");
+        assert_eq!(items[0].insert_text, "qoder-user@example.com Auto");
     }
 
     #[test]
@@ -811,16 +808,16 @@ mod tests {
 
         // Active provider linked to ModelState:
         assert_eq!(
-            picker_title_from(&providers, &live, "qoder-yuwenhaibo@foxmail.com Ultimate "),
+            picker_title_from(&providers, &live, "qoder-user@example.com Ultimate "),
             "Pick reasoning effort"
         );
         let efforts =
-            suggest_args_from(&providers, &live, "qoder-yuwenhaibo@foxmail.com Ultimate ").unwrap();
+            suggest_args_from(&providers, &live, "qoder-user@example.com Ultimate ").unwrap();
         assert!(!efforts.is_empty());
         assert!(
             efforts
                 .iter()
-                .any(|e| e.insert_text == "qoder-yuwenhaibo@foxmail.com Ultimate high")
+                .any(|e| e.insert_text == "qoder-user@example.com Ultimate high")
         );
 
         // Inactive provider using ModelOption effort_levels from gbx:
@@ -841,7 +838,7 @@ mod tests {
         let providers = sample_providers();
         let live = live_models_state();
         match parse_run_args(
-            "qoder-yuwenhaibo@foxmail.com Sonus high",
+            "qoder-user@example.com Sonus high",
             false,
             Some(&providers),
             &live,
@@ -852,7 +849,7 @@ mod tests {
                 effort,
                 persist,
             }) => {
-                assert_eq!(name, "qoder-yuwenhaibo@foxmail.com");
+                assert_eq!(name, "qoder-user@example.com");
                 assert_eq!(model.as_deref(), Some("cmodel"));
                 assert_eq!(effort.as_deref(), Some("high"));
                 assert!(!persist);
@@ -923,8 +920,7 @@ mod tests {
             info.description = Some("0.3×".to_string());
         }
 
-        let active_items =
-            suggest_args_from(&providers, &live, "qoder-yuwenhaibo@foxmail.com ").unwrap();
+        let active_items = suggest_args_from(&providers, &live, "qoder-user@example.com ").unwrap();
         let active_descs: Vec<(&str, &str)> = active_items
             .iter()
             .map(|i| (i.display.as_str(), i.description.as_str()))

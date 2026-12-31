@@ -2707,9 +2707,9 @@ mod tests {
 
         let mut model_usage = indexmap::IndexMap::new();
         model_usage.insert(
-            "qoder-yuwenhaibo@foxmail.com / DeepSeek-Flash".to_string(),
+            "qoder-user@example.com / DeepSeek-Flash".to_string(),
             PromptUsageModel {
-                provider: Some("qoder-yuwenhaibo@foxmail.com".into()),
+                provider: Some("qoder-user@example.com".into()),
                 model_name: Some("DeepSeek-Flash".into()),
                 input_tokens: 182_000,
                 output_tokens: 2_005,
@@ -2769,7 +2769,7 @@ mod tests {
 
         let models = u["models"].as_array().expect("models array");
         assert_eq!(models.len(), 2);
-        assert_eq!(models[0]["provider"], "qoder-yuwenhaibo@foxmail.com");
+        assert_eq!(models[0]["provider"], "qoder-user@example.com");
         assert_eq!(models[0]["model"], "DeepSeek-Flash");
         assert_eq!(models[0]["input_tokens"], 182_000);
         assert_eq!(models[0]["output_tokens"], 2_005);

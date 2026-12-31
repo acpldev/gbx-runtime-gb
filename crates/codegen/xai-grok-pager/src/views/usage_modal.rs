@@ -1832,9 +1832,9 @@ mod tests {
 
         let mut model_usage = indexmap::IndexMap::new();
         model_usage.insert(
-            "qoder-yuwenhaibo@foxmail.com / DeepSeek-Flash".to_string(),
+            "qoder-user@example.com / DeepSeek-Flash".to_string(),
             PromptUsageModel {
-                provider: Some("qoder-yuwenhaibo@foxmail.com".into()),
+                provider: Some("qoder-user@example.com".into()),
                 model_name: Some("DeepSeek-Flash".into()),
                 input_tokens: 182_000,
                 output_tokens: 2_005,
@@ -1919,7 +1919,7 @@ mod tests {
         assert!(
             modal_lines
                 .iter()
-                .any(|l| l.contains("qoder-yuwenhaibo@foxmail.com / DeepSeek-Flash (4 reqs)")),
+                .any(|l| l.contains("qoder-user@example.com / DeepSeek-Flash (4 reqs)")),
             "expected wrapped provider / model row: {modal_lines:?}"
         );
         assert!(
@@ -1967,7 +1967,7 @@ mod tests {
         assert!(
             zh_modal
                 .iter()
-                .any(|l| l.contains("qoder-yuwenhaibo@foxmail.com / DeepSeek-Flash（4 次请求）：")),
+                .any(|l| l.contains("qoder-user@example.com / DeepSeek-Flash（4 次请求）：")),
             "zh by-model row mismatch: {zh_modal:?}"
         );
         assert!(
