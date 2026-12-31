@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  lint:
+    name: Format, scripts, and version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Validate upstream base version
+        run: |
+          version="$(sed -n 's/^version *= *"\(.*\)"/\1/p' crates/codegen/xai-grok-version/Cargo.toml | head -1)"
+          pager_version="$(sed -n 's/^version *= *"\(.*\)"/\1/p' crates/codegen/xai-grok-pager-bin/Cargo.toml | head -1)"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid upstream base version in crates/codegen/xai-grok-version/Cargo.toml: $version" >&2
+            exit 1
+          fi
+          if [[ "$version" != "$pager_version" ]]; then
+            echo "Version mismatch: xai-grok-version=$version vs xai-grok-pager-bin=$pager_version" >&2
+            exit 1
+          fi
+          echo "Upstream base version: $version"
+
+      - name: Check shell scripts
+        run: |
+          bash -n scripts/build-runtime.sh
+          shellcheck scripts/build-runtime.sh
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+  check:
+    name: Check and test (Linux x86_64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            protobuf-compiler \
+            pkg-config \
+            libssl-dev \
+            libasound2-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            cmake \
+            clang
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v6
+        with:
+          # Shared with release.yml so pushes to main warm the crate cache for tags.
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-deps-linux-amd64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-deps-linux-amd64-
+
+      - name: Test version crate
+        run: |
+          cargo test --locked -p xai-grok-version
+          cargo clippy --locked -p xai-grok-version -- -D warnings
+
+      - name: Check runtime binary
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: |
+          PROTOC="$(command -v protoc)"
+          export PROTOC
+          cargo check --locked -p xai-grok-pager-bin
