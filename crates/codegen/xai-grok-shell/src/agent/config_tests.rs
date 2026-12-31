@@ -4858,7 +4858,7 @@ fn resolve_image_edit_model_override_remote_settings_or_config() {
 #[test]
 #[serial]
 fn imagine_tools_disabled_gates_image_edit() {
-    unsafe { std::env::remove_var("GROK_IMAGE_EDIT") };
+    unsafe { std::env::remove_var("GBX_GROK_IMAGE_EDIT") };
     let with_list = |tools: Vec<&str>| Config {
         remote_settings: Some(crate::util::config::RemoteSettings {
             imagine_tools_disabled: Some(tools.into_iter().map(String::from).collect()),
@@ -4866,19 +4866,33 @@ fn imagine_tools_disabled_gates_image_edit() {
         }),
         ..Default::default()
     };
-    unsafe { std::env::set_var("GROK_IMAGE_EDIT", "1") };
+    // Distribution::GBX disables xAI-only image_edit by default.
+    assert!(!Config::default().resolve_image_edit().value);
+    unsafe { std::env::set_var("GBX_GROK_IMAGE_EDIT", "1") };
     let off = with_list(vec!["image_edit"]).resolve_image_edit();
     assert!(!off.value);
     assert_eq!(off.source, ConfigSource::Remote);
-    unsafe { std::env::remove_var("GROK_IMAGE_EDIT") };
     assert!(with_list(vec!["image_to_video"]).resolve_image_edit().value);
     assert!(Config::default().resolve_image_edit().value);
+    unsafe { std::env::remove_var("GBX_GROK_IMAGE_EDIT") };
 }
 #[test]
 #[serial]
 fn resolve_image_gen_gates() {
-    unsafe { std::env::remove_var("GROK_IMAGE_GEN") };
-    assert!(Config::default().resolve_image_gen().value);
+    unsafe { std::env::remove_var("GBX_GROK_IMAGE_GEN") };
+    // Distribution::GBX disables xAI-only image_gen by default.
+    assert!(!Config::default().resolve_image_gen().value);
+    assert!(
+        Config {
+            features: Features {
+                image_gen: Some(true),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .resolve_image_gen()
+        .value
+    );
     assert!(
         !Config {
             features: Features {
@@ -4901,7 +4915,7 @@ fn resolve_image_gen_gates() {
         .resolve_image_gen()
         .value
     );
-    unsafe { std::env::set_var("GROK_IMAGE_GEN", "1") };
+    unsafe { std::env::set_var("GBX_GROK_IMAGE_GEN", "1") };
     let denied = Config {
         remote_settings: Some(crate::util::config::RemoteSettings {
             imagine_tools_disabled: Some(vec!["image_gen".into()]),
@@ -4912,13 +4926,25 @@ fn resolve_image_gen_gates() {
     .resolve_image_gen();
     assert!(!denied.value);
     assert_eq!(denied.source, ConfigSource::Remote);
-    unsafe { std::env::remove_var("GROK_IMAGE_GEN") };
+    unsafe { std::env::remove_var("GBX_GROK_IMAGE_GEN") };
 }
 #[test]
 #[serial]
 fn resolve_video_gen_gates() {
-    unsafe { std::env::remove_var("GROK_VIDEO_GEN") };
-    assert!(Config::default().resolve_video_gen().value);
+    unsafe { std::env::remove_var("GBX_GROK_VIDEO_GEN") };
+    // Distribution::GBX disables xAI-only image_to_video / reference_to_video by default.
+    assert!(!Config::default().resolve_video_gen().value);
+    assert!(
+        Config {
+            features: Features {
+                video_gen: Some(true),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .resolve_video_gen()
+        .value
+    );
     assert!(
         !Config {
             features: Features {
@@ -4941,6 +4967,7 @@ fn resolve_video_gen_gates() {
         .resolve_video_gen()
         .value
     );
+    unsafe { std::env::set_var("GBX_GROK_VIDEO_GEN", "1") };
     assert!(
         !Config {
             remote_settings: Some(crate::util::config::RemoteSettings {
@@ -4952,6 +4979,7 @@ fn resolve_video_gen_gates() {
         .resolve_video_gen()
         .value
     );
+    unsafe { std::env::remove_var("GBX_GROK_VIDEO_GEN") };
 }
 /// Clear every env var the goal/companion resolvers read so tests start from a known baseline regardless of run order.
 fn clear_goal_envs() {

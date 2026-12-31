@@ -2062,7 +2062,8 @@ impl Config {
             .default(self.is_feature_enabled(Feature::TurnSummary))
             .resolve()
     }
-    /// `image_gen` (and `/imagine`). Default on.
+    /// `image_gen` (and `/imagine`). Default off under `Distribution::GBX` (xAI-only media API);
+    /// default on for stock builds.
     /// `imagine_tools_disabled` is a remote force-off (env/config cannot re-enable).
     /// Otherwise: requirement > env > `[features]` > remote > default.
     pub(crate) fn resolve_image_gen(&self) -> Resolved<bool> {
@@ -2084,11 +2085,12 @@ impl Config {
                     .as_ref()
                     .and_then(|s| s.image_gen_enabled),
             )
-            .default(true)
+            .default(Distribution::current() != Distribution::GBX)
             .resolve()
     }
     /// `image_edit` tool gate.
-    /// Same denylist / requirement pattern as [`Self::resolve_image_gen`]; no `[features]` key (defaults on).
+    /// Same denylist / requirement pattern as [`Self::resolve_image_gen`]; no `[features]` key
+    /// (defaults off under `Distribution::GBX`).
     pub(crate) fn resolve_image_edit(&self) -> Resolved<bool> {
         use xai_grok_tools::implementations::grok_build::IMAGE_EDIT_TOOL_NAME;
         if let Some(pinned) = self.requirements.image_edit.pinned() {
@@ -2101,9 +2103,12 @@ impl Config {
         {
             return Resolved::new(false, ConfigSource::Remote);
         }
-        BoolFlag::env("GBX_GROK_IMAGE_EDIT").default(true).resolve()
+        BoolFlag::env("GBX_GROK_IMAGE_EDIT")
+            .default(Distribution::current() != Distribution::GBX)
+            .resolve()
     }
-    /// `image_to_video` / `reference_to_video` (and `/imagine-video`). Default on.
+    /// `image_to_video` / `reference_to_video` (and `/imagine-video`). Default off under
+    /// `Distribution::GBX` (xAI-only media API); default on for stock builds.
     /// Registered as a pair; denylisting either tool name (or `video_gen`) disables both.
     /// Otherwise same precedence as [`Self::resolve_image_gen`].
     pub(crate) fn resolve_video_gen(&self) -> Resolved<bool> {
@@ -2127,7 +2132,7 @@ impl Config {
                     .as_ref()
                     .and_then(|s| s.video_gen_enabled),
             )
-            .default(true)
+            .default(Distribution::current() != Distribution::GBX)
             .resolve()
     }
     /// Precedence: env `GROK_IMAGE_GEN_MODEL_OVERRIDE` > `[features] image_gen_model_override` config > remote settings `image_gen_model_override`.
