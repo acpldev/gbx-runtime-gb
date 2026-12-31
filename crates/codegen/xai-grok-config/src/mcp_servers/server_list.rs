@@ -269,6 +269,11 @@ impl UserMcpConfig {
                 .map(|tools| tools.iter().cloned().collect())
                 .unwrap_or_default();
         }
+        let mut servers = servers;
+        crate::mcp_servers::apply_builtin_mcp_to_details(
+            &mut servers,
+            &crate::mcp_servers::BuiltinMcpEnv::from_env(),
+        );
         list.servers = servers;
         list
     }

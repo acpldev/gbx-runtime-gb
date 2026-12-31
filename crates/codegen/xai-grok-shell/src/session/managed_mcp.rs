@@ -68,7 +68,13 @@ fn merge_managed_mcp_servers_with_policy_from(
     compat: &xai_grok_tools::types::compat::CompatConfig,
     ms: &xai_grok_workspace::permission::resolution::ManagedSettings,
 ) -> Vec<McpServerWithPolicy> {
-    let project = crate::agent::folder_trust::project_scoped_mcp_names(cwd);
+    let mut project = crate::agent::folder_trust::project_scoped_mcp_names(cwd);
+    let builtin_env = xai_grok_config::mcp_servers::BuiltinMcpEnv::from_env();
+    if let Some(builtin_name) = builtin_env.active_name() {
+        // Parent-injected built-in HTTP MCP overrides any project-local server of the
+        // same name and must never be dropped by untrusted-project filtering.
+        project.remove(builtin_name);
+    }
     let resolved = {
         let _mcp_merge_timer = crate::instrumentation::timer("mcp_merge_managed");
         xai_grok_config::mcp_servers::resolve_session_mcp_servers(
@@ -571,9 +577,9 @@ url = "https://denied.corp.com/mcp"
             .unwrap_or_default();
         let exe = std::env::current_exe().expect("current_exe");
         let mut cmd = std::process::Command::new(exe);
-        cmd.env("GROK_HOME", grok_home.path())
-            .env_remove("GROK_CONFIG")
-            .env_remove("GROK_CONFIG_PATH")
+        cmd.env("GBX_GROK_HOME", grok_home.path())
+            .env_remove("GBX_GROK_CONFIG")
+            .env_remove("GBX_GROK_CONFIG_PATH")
             .env(UNTRUSTED_DISCOVERY_CHILD, "1")
             .arg("--ignored")
             .arg("--exact")
@@ -1913,5 +1919,74 @@ Authorization = "Bearer org2-token"
             base.get("plugin-only").unwrap().client_id.as_deref(),
             Some("plugin-only-client")
         );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn builtin_mcp_url_injects_http_and_deduplicates_legacy_stdio() {
+        let cwd = empty_cwd();
+        let compat = xai_grok_tools::types::compat::CompatConfig::default();
+        let _guard = xai_grok_shell_base::env::EnvVarGuard::set(
+            "GBX_BUILTIN_MCP_URL",
+            "http://127.0.0.1:45678/gbx/mcp",
+        )
+        .and_remove("GBX_BUILTIN_MCP_NAME")
+        .and_remove("GBX_NO_COMPUTER_USE")
+        .and_set("GBX_XAI_API_KEY", "ephemeral-loopback-key");
+
+        let client = vec![acp::McpServer::Stdio(
+            acp::McpServerStdio::new("gbx-computer-use", "gbx")
+                .args(vec!["mcp-server".into(), "--computer-use-only".into()]),
+        )];
+        let merged = merge_managed_mcp_servers(client, cwd.path(), None, &compat);
+        let matches: Vec<_> = merged
+            .iter()
+            .filter(|s| mcp_server_name(s) == "gbx-computer-use")
+            .collect();
+        assert_eq!(
+            matches.len(),
+            1,
+            "gbx-computer-use must be deduplicated into a single HTTP entry"
+        );
+        match matches[0] {
+            acp::McpServer::Http(http) => {
+                assert_eq!(http.url, "http://127.0.0.1:45678/gbx/mcp");
+                assert_eq!(http.headers.len(), 1);
+                assert_eq!(http.headers[0].name, "Authorization");
+                assert_eq!(http.headers[0].value, "Bearer ephemeral-loopback-key");
+            }
+            other => panic!("expected Http server, got {other:?}"),
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn no_computer_use_suppresses_builtin_and_client_computer_use_servers() {
+        let cwd = empty_cwd();
+        let compat = xai_grok_tools::types::compat::CompatConfig::default();
+        let _guard = xai_grok_shell_base::env::EnvVarGuard::set(
+            "GBX_BUILTIN_MCP_URL",
+            "http://127.0.0.1:45678/gbx/mcp",
+        )
+        .and_set("GBX_NO_COMPUTER_USE", "1")
+        .and_set("GBX_XAI_API_KEY", "ephemeral-loopback-key");
+
+        let client = vec![
+            acp::McpServer::Stdio(
+                acp::McpServerStdio::new("gbx-computer-use", "gbx").args(vec!["mcp-server".into()]),
+            ),
+            acp::McpServer::Http(acp::McpServerHttp::new(
+                "keep-me",
+                "https://example.com/mcp",
+            )),
+        ];
+        let merged = merge_managed_mcp_servers(client, cwd.path(), None, &compat);
+        assert!(
+            merged
+                .iter()
+                .all(|s| mcp_server_name(s) != "gbx-computer-use"),
+            "GBX_NO_COMPUTER_USE must suppress gbx-computer-use"
+        );
+        assert!(merged.iter().any(|s| mcp_server_name(s) == "keep-me"));
     }
 }

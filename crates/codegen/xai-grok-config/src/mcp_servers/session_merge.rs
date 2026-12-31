@@ -79,6 +79,10 @@ impl UserMcpConfig {
 
         let mut servers: Vec<SessionMcpServer> = by_name.into_values().collect();
         servers.sort_by(|a, b| mcp_server_name(&a.server).cmp(mcp_server_name(&b.server)));
+        crate::mcp_servers::apply_builtin_mcp_to_session_servers(
+            &mut servers,
+            &crate::mcp_servers::BuiltinMcpEnv::from_env(),
+        );
         servers
     }
 }

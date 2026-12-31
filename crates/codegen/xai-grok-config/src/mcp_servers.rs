@@ -6,6 +6,7 @@
 //! Project `.mcp.json` files come last.
 //! The caller applies folder trust and the managed MCP policy.
 
+mod builtin_mcp;
 mod config_toml;
 mod json_config;
 mod preferences;
@@ -25,6 +26,10 @@ use crate::{
     McpSetupResolution,
 };
 
+pub use builtin_mcp::{
+    BuiltinMcpEnv, apply_builtin_mcp_to_acp_servers, apply_builtin_mcp_to_details,
+    apply_builtin_mcp_to_session_servers,
+};
 pub use config_toml::{
     MCP_SCOPE_PROJECT, MCP_SCOPE_USER, all_toml_mcp_server_names, disabled_mcp_server_names,
     get_all_mcp_disabled_tools, get_mcp_server_config, get_mcp_server_config_with_project,
@@ -217,12 +222,14 @@ pub enum McpEnabledFilter {
 pub fn load_mcp_servers(sources: &McpServerSources) -> Vec<acp::McpServer> {
     let preferences = load_mcp_preferences().file();
     let sub = &crate::expand_env_vars_in_string;
-    merge_file_mcp_server_configs(sources)
+    let mut servers: Vec<acp::McpServer> = merge_file_mcp_server_configs(sources)
         .into_iter()
         .filter_map(|(name, config)| {
             materialize_mcp_config(&name, config, &preferences, sub, McpEnabledFilter::Respect)
         })
-        .collect()
+        .collect();
+    builtin_mcp::apply_builtin_mcp_to_acp_servers(&mut servers, &BuiltinMcpEnv::from_env());
+    servers
 }
 
 /// One read of the config files, so a managed or requirements server never starts without its OAuth client settings.
@@ -245,6 +252,7 @@ pub fn load_mcp_servers_with_oauth(
             acp_servers.push(acp_server);
         }
     }
+    builtin_mcp::apply_builtin_mcp_to_acp_servers(&mut acp_servers, &BuiltinMcpEnv::from_env());
     (acp_servers, oauth_configs)
 }
 
@@ -293,8 +301,13 @@ pub fn load_mcp_servers_with_origin(
     sources: &McpServerSources,
     plugins: &[PluginMcpServers],
 ) -> Vec<(acp::McpServer, McpServerOrigin)> {
-    server_list::UserMcpConfig::load()
-        .configured_servers(sources, plugins, xai_dirs::home_dir().as_deref())
+    let mut details = server_list::UserMcpConfig::load().configured_servers(
+        sources,
+        plugins,
+        xai_dirs::home_dir().as_deref(),
+    );
+    builtin_mcp::apply_builtin_mcp_to_details(&mut details, &BuiltinMcpEnv::from_env());
+    details
         .into_iter()
         .map(|server| {
             let origin = McpServerOrigin::from_source(server.source.clone(), &sources.cwd);

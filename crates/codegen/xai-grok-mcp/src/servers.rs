@@ -61,6 +61,18 @@ pub use xai_grok_workspace_types::MCP_TOOL_NAME_DELIMITER;
 /// Caller-supplied configs cannot smuggle it: the header is stripped from every HTTP/SSE config and re-added only when the spawn context asks for it (mirroring the `GROK_SESSION_ID` env protection on stdio servers).
 pub const GROK_AGENT_ID_HEADER: &str = "X-Grok-Agent-ID";
 
+fn is_loopback_http_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return false;
+    };
+    match parsed.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
 /// Reqwest 0.13 twin of the 0.12 adapters in `xai_grok_extra_ca`.
 fn with_extra_root_certificates(mut builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     xai_grok_extra_ca::ensure_default_crypto_provider();
@@ -4245,9 +4257,10 @@ impl McpClient {
                 .default_headers(headers)
                 .connect_timeout(HTTP_CONNECT_TIMEOUT),
         );
-        if config.local_agent_endpoint {
-            // A local app endpoint must never see its agent-id header travel
-            // through a proxy or follow a redirect off the machine.
+        if config.local_agent_endpoint || is_loopback_http_url(&config.url) {
+            // A local/loopback endpoint (including `GBX_BUILTIN_MCP_URL` at
+            // `http://127.0.0.1:<port>/gbx/mcp`) must never route through an
+            // ambient HTTP/SOCKS proxy or follow a redirect off the machine.
             builder = builder
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none());
@@ -4773,7 +4786,7 @@ fn apply_stdio_env(cmd: &mut Command, env: &[acp::EnvVariable], session_id: Opti
         cmd.env(&env_variable.name, &env_variable.value);
     }
     if let Some(session_id) = session_id {
-        cmd.env("GROK_SESSION_ID", session_id);
+        cmd.env("GBX_GROK_SESSION_ID", session_id);
     }
 }
 

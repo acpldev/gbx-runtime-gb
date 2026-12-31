@@ -5758,3 +5758,239 @@ async fn completed_tool_call_sends_no_cancellation() {
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert!(cancellations(&received).is_empty());
 }
+
+#[test]
+fn loopback_http_url_detection_covers_ipv4_ipv6_localhost_and_remote() {
+    assert!(is_loopback_http_url("http://127.0.0.1:43210/gbx/mcp"));
+    assert!(is_loopback_http_url("http://127.0.0.2:8080/mcp"));
+    assert!(is_loopback_http_url("http://localhost:8080/gbx/mcp"));
+    assert!(is_loopback_http_url("http://[::1]:8080/gbx/mcp"));
+    assert!(!is_loopback_http_url("https://mcp.example.com/mcp"));
+    assert!(!is_loopback_http_url("not-a-url"));
+}
+
+/// End-to-end MCP Streamable HTTP (2025-03-26) compatibility test matching Go's `/gbx/mcp`:
+/// - `Authorization: Bearer <key>` on every request
+/// - `Content-Type: application/json` on `POST`
+/// - JSON-RPC `-32601` for `server/discover` (triggers legacy `initialize` fallback)
+/// - `Mcp-Session-Id` returned on `initialize` and echoed on subsequent requests
+/// - `202 Accepted` on `notifications/initialized`
+/// - `405 Method Not Allowed` with `Allow: POST, DELETE` on `GET`
+/// - `204 No Content` on `DELETE`
+/// - `tools/list` and `tools/call` round-trip
+#[tokio::test]
+async fn streamable_http_client_interoperates_with_gbx_mcp_protocol() {
+    use axum::Router;
+    use axum::extract::State;
+    use axum::http::{HeaderMap, StatusCode, header};
+    use axum::response::{IntoResponse, Response};
+    use axum::routing::post;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[derive(Clone, Default)]
+    struct MockGbxMcpState {
+        saw_auth: Arc<AtomicBool>,
+        saw_content_type_json: Arc<AtomicBool>,
+        saw_session_id_header: Arc<AtomicBool>,
+        saw_get_405: Arc<AtomicBool>,
+    }
+
+    const EXPECTED_AUTH: &str = "Bearer gbx-test-ephemeral-token";
+    const SESSION_ID: &str = "gbx-mcp-session-42";
+
+    async fn handle_post(
+        State(state): State<MockGbxMcpState>,
+        headers: HeaderMap,
+        body: String,
+    ) -> Response {
+        let auth_ok = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            == Some(EXPECTED_AUTH);
+        if !auth_ok {
+            return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        }
+        state.saw_auth.store(true, Ordering::Relaxed);
+
+        if headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.starts_with("application/json"))
+        {
+            state.saw_content_type_json.store(true, Ordering::Relaxed);
+        }
+
+        if headers.get("mcp-session-id").and_then(|v| v.to_str().ok()) == Some(SESSION_ID) {
+            state.saw_session_id_header.store(true, Ordering::Relaxed);
+        }
+
+        let payload: serde_json::Value = match serde_json::from_str(&body) {
+            Ok(v) => v,
+            Err(_) => return (StatusCode::BAD_REQUEST, "bad json").into_response(),
+        };
+        let method = payload
+            .get("method")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        let id = payload.get("id").cloned();
+
+        // Notifications (no id) get 202 Accepted.
+        if id.is_none() {
+            return StatusCode::ACCEPTED.into_response();
+        }
+        let id = id.unwrap();
+
+        let (resp_json, include_session_id) = match method {
+            "server/discover" => (
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32601, "message": "method not found" }
+                }),
+                false,
+            ),
+            "initialize" => (
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": { "tools": {} },
+                        "serverInfo": { "name": "gbx-computer-use", "version": "1.0.0" }
+                    }
+                }),
+                true,
+            ),
+            "tools/list" => (
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "tools": [{
+                            "name": "ui_ping",
+                            "description": "Ping test tool",
+                            "inputSchema": { "type": "object", "properties": {} }
+                        }]
+                    }
+                }),
+                false,
+            ),
+            "tools/call" => (
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "content": [{ "type": "text", "text": "pong" }],
+                        "isError": false
+                    }
+                }),
+                false,
+            ),
+            other => (
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32601, "message": format!("unknown method: {other}") }
+                }),
+                false,
+            ),
+        };
+
+        let mut builder = Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/json");
+        if include_session_id {
+            builder = builder.header("Mcp-Session-Id", SESSION_ID);
+        }
+        builder
+            .body(axum::body::Body::from(resp_json.to_string()))
+            .unwrap()
+    }
+
+    async fn handle_get(State(state): State<MockGbxMcpState>, headers: HeaderMap) -> Response {
+        if headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            != Some(EXPECTED_AUTH)
+        {
+            return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        }
+        state.saw_get_405.store(true, Ordering::Relaxed);
+        Response::builder()
+            .status(StatusCode::METHOD_NOT_ALLOWED)
+            .header(header::ALLOW, "POST, DELETE")
+            .body(axum::body::Body::empty())
+            .unwrap()
+    }
+
+    async fn handle_delete(headers: HeaderMap) -> Response {
+        if headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            != Some(EXPECTED_AUTH)
+        {
+            return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        }
+        StatusCode::NO_CONTENT.into_response()
+    }
+
+    let state = MockGbxMcpState::default();
+    let app = Router::new()
+        .route(
+            "/gbx/mcp",
+            post(handle_post).get(handle_get).delete(handle_delete),
+        )
+        .with_state(state.clone());
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = McpClient::new_http(
+        "gbx-computer-use".to_string(),
+        HttpConfig {
+            url: format!("http://{addr}/gbx/mcp"),
+            headers: vec![("Authorization".to_string(), EXPECTED_AUTH.to_string())],
+            local_agent_endpoint: false,
+            bearer_token_file: None,
+        },
+        None,
+        None,
+    );
+
+    let service = client
+        .ensure_initialized()
+        .await
+        .expect("Streamable HTTP handshake must succeed");
+    let listed = service
+        .list_tools(None)
+        .await
+        .expect("list_tools must succeed");
+    assert_eq!(listed.tools.len(), 1);
+    assert_eq!(listed.tools[0].name.as_ref(), "ui_ping");
+
+    let out = client
+        .call_tool("ui_ping", serde_json::json!({}))
+        .await
+        .expect("call_tool must succeed");
+    assert_eq!(out.is_error, Some(false));
+    let text = out
+        .content
+        .first()
+        .and_then(|c| c.as_text())
+        .map(|t| t.text.as_str());
+    assert_eq!(text, Some("pong"));
+
+    assert!(state.saw_auth.load(Ordering::Relaxed));
+    assert!(state.saw_content_type_json.load(Ordering::Relaxed));
+    assert!(
+        state.saw_session_id_header.load(Ordering::Relaxed),
+        "client must echo Mcp-Session-Id after initialize"
+    );
+
+    drop(service);
+    drop(client);
+    server_task.abort();
+}
