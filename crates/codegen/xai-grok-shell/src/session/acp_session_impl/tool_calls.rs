@@ -3007,12 +3007,14 @@ impl SessionActor {
             acp_tool_update(&result.output, call_id, path_rewriter.as_ref(), tool_meta)
         {
             if tool_update.fields.status == Some(acp::ToolCallStatus::Failed) {
+                let error_preview = tool_output_error_preview(&result.output);
                 tracing::error!(
                     session_id = %self.session_info.id.0,
                     tool_name = requested_tool_name,
                     effective_tool_name = effective_tool_name,
                     model_id = model_id,
                     error_kind = "tool_output_error",
+                    error_preview = %error_preview,
                     "tool_error: tool_output_error"
                 );
                 self.signals_handle()
@@ -3853,5 +3855,158 @@ mod wait_interrupt_tests {
         );
         drop(new);
         assert_eq!(depth.depth(), 0);
+    }
+}
+
+/// Maximum char length for the single-line `error_preview` logged on `tool_error: tool_output_error`.
+const TOOL_OUTPUT_ERROR_PREVIEW_MAX_CHARS: usize = 200;
+/// Cap raw token scanning before redaction so giant failed outputs don't waste CPU while never splitting a token.
+const TOOL_OUTPUT_ERROR_SCAN_MAX_BYTES: usize = 4096;
+
+fn tool_output_error_raw(output: &ToolsToolOutput) -> std::borrow::Cow<'_, str> {
+    match output {
+        ToolsToolOutput::MCP(mcp) => match mcp.output() {
+            xai_grok_tools::types::output::MCPOutputDetails::Error(err) => {
+                std::borrow::Cow::Borrowed(err.as_str())
+            }
+            xai_grok_tools::types::output::MCPOutputDetails::OkayOutput(text) => {
+                std::borrow::Cow::Borrowed(text.as_str())
+            }
+        },
+        ToolsToolOutput::Bash(bash) if bash.output_for_prompt.trim().is_empty() => {
+            if bash.timed_out {
+                std::borrow::Cow::Borrowed("command timed out")
+            } else if let Some(sig) = bash.signal.as_deref() {
+                std::borrow::Cow::Owned(format!("terminated by signal {sig}"))
+            } else {
+                std::borrow::Cow::Borrowed("")
+            }
+        }
+        _ => std::borrow::Cow::Owned(output.to_prompt_format()),
+    }
+}
+
+/// Single-line, redacted, bounded preview logged alongside `tool_error: tool_output_error`.
+fn tool_output_error_preview(output: &ToolsToolOutput) -> String {
+    let raw = tool_output_error_raw(output);
+    let mut single_line = String::new();
+    let mut scan_truncated = false;
+    for part in raw
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|part| !part.is_empty())
+    {
+        if !single_line.is_empty() {
+            if single_line.len() >= TOOL_OUTPUT_ERROR_SCAN_MAX_BYTES {
+                scan_truncated = true;
+                break;
+            }
+            single_line.push(' ');
+        }
+        single_line.push_str(part);
+    }
+    if single_line.is_empty() {
+        return String::new();
+    }
+    let redacted = xai_grok_telemetry::redact_error_detail(&single_line);
+    let cleaned = redacted
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let char_count = cleaned.chars().count();
+    if char_count > TOOL_OUTPUT_ERROR_PREVIEW_MAX_CHARS {
+        let kept: String = cleaned
+            .chars()
+            .take(TOOL_OUTPUT_ERROR_PREVIEW_MAX_CHARS - 3)
+            .collect();
+        format!("{kept}...")
+    } else if scan_truncated {
+        let kept: String = cleaned
+            .chars()
+            .take(TOOL_OUTPUT_ERROR_PREVIEW_MAX_CHARS - 3)
+            .collect();
+        format!("{kept}...")
+    } else {
+        cleaned
+    }
+}
+
+#[cfg(test)]
+mod tool_output_error_preview_tests {
+    use super::{TOOL_OUTPUT_ERROR_PREVIEW_MAX_CHARS, tool_output_error_preview};
+    use xai_grok_tools::types::output::{BashOutput, MCPOutput, ToolOutput};
+
+    #[test]
+    fn mcp_error_is_single_line_and_readable() {
+        let out = ToolOutput::MCP(MCPOutput::errored(
+            "browser_cdp".into(),
+            "gbx-computer-use".into(),
+            "Error: invalid arguments:\n\tjson: unknown field \"profile_dir\"\r\n".into(),
+        ));
+        assert_eq!(
+            tool_output_error_preview(&out),
+            "Error: invalid arguments: json: unknown field \"profile_dir\""
+        );
+    }
+
+    #[test]
+    fn long_multibyte_error_is_capped_with_ellipsis() {
+        let body = format!("Error: {}", "界".repeat(250));
+        let out = ToolOutput::MCP(MCPOutput::errored(
+            "browser_cdp".into(),
+            "gbx-computer-use".into(),
+            body,
+        ));
+        let preview = tool_output_error_preview(&out);
+        assert!(
+            preview.chars().count() <= TOOL_OUTPUT_ERROR_PREVIEW_MAX_CHARS,
+            "preview exceeded cap: {} chars",
+            preview.chars().count()
+        );
+        assert!(preview.ends_with("..."), "expected ellipsis: {preview}");
+        assert!(!preview.contains('\n') && !preview.contains('\r'));
+    }
+
+    #[test]
+    fn secrets_and_url_queries_are_redacted() {
+        let out = ToolOutput::MCP(MCPOutput::errored(
+            "browser_cdp".into(),
+            "gbx-computer-use".into(),
+            "Error: auth failed sk-CANARYabcdefghij1234567890 at https://api.example.com/v1/secret?token=xyz"
+                .into(),
+        ));
+        let preview = tool_output_error_preview(&out);
+        assert!(
+            !preview.contains("sk-CANARYabcdefghij1234567890"),
+            "secret leaked into preview: {preview}"
+        );
+        assert!(
+            !preview.contains("token=xyz"),
+            "url query leaked into preview: {preview}"
+        );
+        assert!(
+            preview.contains("https://api.example.com"),
+            "url origin should remain for diagnosis: {preview}"
+        );
+    }
+
+    #[test]
+    fn silent_bash_timeout_reports_reason() {
+        let out = ToolOutput::Bash(BashOutput {
+            output_for_prompt: String::new(),
+            output: Vec::new(),
+            exit_code: -1,
+            command: "sleep 60".into(),
+            truncated: false,
+            signal: None,
+            timed_out: true,
+            description: None,
+            current_dir: "/tmp".into(),
+            output_file: String::new(),
+            total_bytes: 0,
+            output_delta: None,
+            was_bare_echo: false,
+        });
+        assert_eq!(tool_output_error_preview(&out), "command timed out");
     }
 }

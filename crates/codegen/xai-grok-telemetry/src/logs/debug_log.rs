@@ -91,6 +91,10 @@ fn default_file_filter() -> EnvFilter {
 /// escapes that leak into file logs despite `.with_ansi(false)`, and both layers'
 /// `on_record` hooks append into the same buffer—duplicating dynamically recorded
 /// span fields (e.g. `prompt_length=88 prompt_length=88`).
+///
+/// Paired with [`PlainFileLayer`], which maintains structured latest-value-wins span
+/// fields in [`PlainFileSpanFields`] and writes the rendered string into
+/// `FormattedFields<PlainFileFields>` on `on_new_span` and `on_record`.
 #[derive(Debug, Default, Clone, Copy)]
 struct PlainFileFields;
 
@@ -104,6 +108,236 @@ impl<'writer> tracing_subscriber::fmt::FormatFields<'writer> for PlainFileFields
     }
 }
 
+/// Ordered, latest-value-wins span-field store kept in span extensions alongside
+/// `FormattedFields<PlainFileFields>`.
+///
+/// Long-lived spans (such as `session.process_conversation_turn`) call `span.record(...)`
+/// for the same keys (`request_id`, `ttft_ms`, `input_tokens`, `output_tokens`, ...) on
+/// every tool loop. `DefaultFields::add_fields` appends blindly onto `FormattedFields`,
+/// causing O(N^2) log growth as every emitted event re-prints every historical recording
+/// of those keys. Storing structured `(key, formatted_entry)` pairs replaces existing
+/// keys in place while preserving insertion order and handling arbitrary unquoted
+/// `Display`/`Debug` values (spaces, `=`, `error.sources=...`) without string re-parsing.
+#[derive(Default)]
+struct PlainFileSpanFields {
+    entries: Vec<(&'static str, String)>,
+}
+
+impl PlainFileSpanFields {
+    fn upsert(&mut self, key: &'static str, formatted: String) -> bool {
+        if let Some((_, existing)) = self.entries.iter_mut().find(|(k, _)| *k == key) {
+            if *existing == formatted {
+                return false;
+            }
+            *existing = formatted;
+        } else {
+            self.entries.push((key, formatted));
+        }
+        true
+    }
+
+    fn record_attrs(&mut self, attrs: &tracing::span::Attributes<'_>) -> bool {
+        let mut visitor = SpanFieldRecorder {
+            fields: self,
+            changed: false,
+        };
+        attrs.record(&mut visitor);
+        visitor.changed
+    }
+
+    fn record_values(&mut self, values: &tracing::span::Record<'_>) -> bool {
+        let mut visitor = SpanFieldRecorder {
+            fields: self,
+            changed: false,
+        };
+        values.record(&mut visitor);
+        visitor.changed
+    }
+
+    fn render(&self) -> String {
+        let cap: usize = self.entries.iter().map(|(_, entry)| entry.len() + 1).sum();
+        let mut out = String::with_capacity(cap);
+        for (idx, (_, entry)) in self.entries.iter().enumerate() {
+            if idx > 0 {
+                out.push(' ');
+            }
+            out.push_str(entry);
+        }
+        out
+    }
+}
+
+/// Formats each recorded span field through `DefaultFields` (with ANSI off and ANSI
+/// sanitization on, matching `Writer::new`) and upserts the formatted entry into
+/// [`PlainFileSpanFields`].
+struct SpanFieldRecorder<'a> {
+    fields: &'a mut PlainFileSpanFields,
+    changed: bool,
+}
+
+impl SpanFieldRecorder<'_> {
+    fn record_one<F>(&mut self, field: &Field, record: F)
+    where
+        F: FnOnce(&mut tracing_subscriber::fmt::format::DefaultVisitor<'_>),
+    {
+        use tracing_subscriber::field::MakeVisitor as _;
+
+        let mut rendered = String::new();
+        // `Writer::new` defaults to `is_ansi = false` and `ansi_sanitization = true`.
+        let writer = tracing_subscriber::fmt::format::Writer::new(&mut rendered);
+        let mut visitor =
+            tracing_subscriber::fmt::format::DefaultFields::new().make_visitor(writer);
+        record(&mut visitor);
+        if rendered.is_empty() {
+            // Skipped metadata field (e.g. `log.*`).
+            return;
+        }
+        if self.fields.upsert(field.name(), rendered) {
+            self.changed = true;
+        }
+    }
+}
+
+impl Visit for SpanFieldRecorder<'_> {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.record_one(field, |v| v.record_str(field, value));
+    }
+
+    fn record_error(&mut self, field: &Field, value: &(dyn std::error::Error + 'static)) {
+        self.record_one(field, |v| v.record_error(field, value));
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        self.record_one(field, |v| v.record_debug(field, value));
+    }
+}
+
+/// Wraps `build_file_layer`'s `fmt::Layer` so span fields are maintained in
+/// [`PlainFileSpanFields`] with latest-value-wins key deduplication instead of
+/// `DefaultFields`'s append-only `add_fields`.
+struct PlainFileLayer<L> {
+    inner: L,
+}
+
+impl<L> PlainFileLayer<L> {
+    fn sync_span_fields<S, F>(span: &tracing_subscriber::registry::SpanRef<'_, S>, record: F)
+    where
+        S: for<'span> LookupSpan<'span>,
+        F: FnOnce(&mut PlainFileSpanFields) -> bool,
+    {
+        let mut extensions = span.extensions_mut();
+        let rendered = if let Some(existing) = extensions.get_mut::<PlainFileSpanFields>() {
+            record(existing).then(|| existing.render())
+        } else {
+            let mut span_fields = PlainFileSpanFields::default();
+            record(&mut span_fields);
+            let rendered = span_fields.render();
+            extensions.insert(span_fields);
+            Some(rendered)
+        };
+        if let Some(rendered) = rendered {
+            if let Some(formatted) =
+                extensions.get_mut::<tracing_subscriber::fmt::FormattedFields<PlainFileFields>>()
+            {
+                formatted.fields = rendered;
+            } else {
+                extensions.insert(
+                    tracing_subscriber::fmt::FormattedFields::<PlainFileFields>::new(rendered),
+                );
+            }
+        }
+    }
+}
+
+impl<S, L> Layer<S> for PlainFileLayer<L>
+where
+    S: Subscriber + for<'span> LookupSpan<'span>,
+    L: Layer<S>,
+{
+    fn on_register_dispatch(&self, subscriber: &tracing::Dispatch) {
+        self.inner.on_register_dispatch(subscriber);
+    }
+
+    fn on_layer(&mut self, subscriber: &mut S) {
+        self.inner.on_layer(subscriber);
+    }
+
+    fn register_callsite(
+        &self,
+        metadata: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        self.inner.register_callsite(metadata)
+    }
+
+    fn enabled(&self, metadata: &tracing::Metadata<'_>, ctx: Context<'_, S>) -> bool {
+        self.inner.enabled(metadata, ctx)
+    }
+
+    fn on_new_span(
+        &self,
+        attrs: &tracing::span::Attributes<'_>,
+        id: &tracing::span::Id,
+        ctx: Context<'_, S>,
+    ) {
+        if let Some(span) = ctx.span(id) {
+            Self::sync_span_fields(&span, |fields| fields.record_attrs(attrs));
+        }
+        // `fmt::Layer::on_new_span` sees `FormattedFields<PlainFileFields>` is already
+        // populated and leaves it intact while running any other span setup.
+        self.inner.on_new_span(attrs, id, ctx);
+    }
+
+    fn max_level_hint(&self) -> Option<LevelFilter> {
+        self.inner.max_level_hint()
+    }
+
+    fn on_record(
+        &self,
+        id: &tracing::span::Id,
+        values: &tracing::span::Record<'_>,
+        ctx: Context<'_, S>,
+    ) {
+        // Intentionally do NOT call `self.inner.on_record`: `fmt::Layer::on_record`
+        // appends via `FormatFields::add_fields`, which would re-introduce duplicate keys.
+        if let Some(span) = ctx.span(id) {
+            Self::sync_span_fields(&span, |fields| fields.record_values(values));
+        }
+    }
+
+    fn on_follows_from(
+        &self,
+        span: &tracing::span::Id,
+        follows: &tracing::span::Id,
+        ctx: Context<'_, S>,
+    ) {
+        self.inner.on_follows_from(span, follows, ctx);
+    }
+
+    fn event_enabled(&self, event: &tracing::Event<'_>, ctx: Context<'_, S>) -> bool {
+        self.inner.event_enabled(event, ctx)
+    }
+
+    fn on_event(&self, event: &tracing::Event<'_>, ctx: Context<'_, S>) {
+        self.inner.on_event(event, ctx);
+    }
+
+    fn on_enter(&self, id: &tracing::span::Id, ctx: Context<'_, S>) {
+        self.inner.on_enter(id, ctx);
+    }
+
+    fn on_exit(&self, id: &tracing::span::Id, ctx: Context<'_, S>) {
+        self.inner.on_exit(id, ctx);
+    }
+
+    fn on_close(&self, id: tracing::span::Id, ctx: Context<'_, S>) {
+        self.inner.on_close(id, ctx);
+    }
+
+    fn on_id_change(&self, old: &tracing::span::Id, new: &tracing::span::Id, ctx: Context<'_, S>) {
+        self.inner.on_id_change(old, new, ctx);
+    }
+}
+
 // Open `path` as a non-blocking flat `fmt` layer with `filter`; ansi off, target on.
 fn build_file_layer<S>(path: &Path, filter: EnvFilter) -> std::io::Result<impl Layer<S>>
 where
@@ -114,9 +348,8 @@ where
         .fmt_fields(PlainFileFields)
         .with_target(true)
         .with_ansi(false)
-        .with_writer(non_blocking)
-        .with_filter(filter);
-    Ok(fmt_layer)
+        .with_writer(non_blocking);
+    Ok(PlainFileLayer { inner: fmt_layer }.with_filter(filter))
 }
 
 // ── Per-session routing layer ───────────────────────────────────────────────
@@ -995,6 +1228,128 @@ mod tests {
             contents.matches("prompt_length=88").count(),
             1,
             "recorded span field must appear exactly once, not duplicated: {contents:?}"
+        );
+    }
+
+    #[test]
+    fn file_layer_deduplicates_repeated_span_records_in_place_across_100_loops() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let _lock = flush_test_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("loop-100.log");
+
+        // Stack an ANSI-enabled fmt layer ahead of the file layer to also verify zero ANSI
+        // leakage and zero duplicate keys when sharing a Registry across repeated records.
+        let ansi_layer = tracing_subscriber::fmt::layer()
+            .with_target(true)
+            .with_ansi(true)
+            .with_writer(std::io::sink)
+            .with_filter(EnvFilter::new("info,xai_grok_shell=debug"));
+        let file_layer = build_file_layer(&path, firehose_filter()).unwrap();
+        let subscriber = tracing_subscriber::registry()
+            .with(ansi_layer)
+            .with(file_layer);
+
+        tracing::subscriber::with_default(subscriber, || {
+            let span = tracing::info_span!(
+                target: "xai_grok_shell",
+                "session.process_conversation_turn",
+                session_id = %"sess-100",
+                request_id = tracing::field::Empty,
+                ttft_ms = tracing::field::Empty,
+                input_tokens = tracing::field::Empty,
+                output_tokens = tracing::field::Empty,
+                detail = tracing::field::Empty,
+            );
+            let _entered = span.enter();
+            for i in 1..=100u64 {
+                let req_id = format!("req-{i:03}");
+                let detail = format!("step {i} k=v");
+                span.record("request_id", req_id.as_str());
+                span.record("ttft_ms", (i * 10) as i64);
+                span.record("input_tokens", (i * 100) as i64);
+                span.record("output_tokens", (i * 25) as i64);
+                span.record("detail", tracing::field::display(&detail));
+                tracing::info!(target: "xai_grok_shell", loop_idx = i, "loop complete");
+            }
+        });
+        crate::appender::flush_file_log_guards();
+
+        let contents = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            !contents.contains('\x1b'),
+            "debug log file must not contain raw ANSI escapes"
+        );
+
+        let lines: Vec<&str> = contents.lines().collect();
+        assert_eq!(lines.len(), 100, "expected one line per loop");
+
+        let first = lines[0];
+        assert!(
+            first.contains("request_id=\"req-001\"") && first.contains("ttft_ms=10"),
+            "first loop line must contain loop 1 values: {first:?}"
+        );
+
+        let last = lines[99];
+        assert!(
+            last.len() < 400,
+            "100th loop line must remain O(1) small (got {} bytes): {last:?}",
+            last.len()
+        );
+        assert!(
+            contents.len() < 40_000,
+            "100-loop total log size must remain linear (got {} bytes)",
+            contents.len()
+        );
+
+        // Each repeated key appears exactly once with its latest value.
+        for (key, expected) in [
+            ("session_id=", "session_id=sess-100"),
+            ("request_id=", "request_id=\"req-100\""),
+            ("ttft_ms=", "ttft_ms=1000"),
+            ("input_tokens=", "input_tokens=10000"),
+            ("output_tokens=", "output_tokens=2500"),
+            ("detail=", "detail=step 100 k=v"),
+        ] {
+            assert_eq!(
+                last.matches(key).count(),
+                1,
+                "key {key:?} must appear exactly once on final line: {last:?}"
+            );
+            assert!(
+                last.contains(expected),
+                "final line must contain latest {expected:?}: {last:?}"
+            );
+        }
+
+        // Stale values from earlier loops must be overwritten, not retained.
+        for stale in ["req-001", "req-050", "req-099", "step 1 k=v", "step 99 k=v"] {
+            assert!(
+                !last.contains(stale),
+                "final line must not retain stale value {stale:?}: {last:?}"
+            );
+        }
+
+        // Insertion order is preserved across in-place replacements.
+        let ordered = [
+            "session_id=sess-100",
+            "request_id=\"req-100\"",
+            "ttft_ms=1000",
+            "input_tokens=10000",
+            "output_tokens=2500",
+            "detail=step 100 k=v",
+        ];
+        let positions: Vec<usize> = ordered
+            .iter()
+            .map(|needle| {
+                last.find(needle)
+                    .unwrap_or_else(|| panic!("missing {needle:?} in {last:?}"))
+            })
+            .collect();
+        assert!(
+            positions.windows(2).all(|w| w[0] < w[1]),
+            "span fields must preserve insertion order: {last:?}"
         );
     }
 }

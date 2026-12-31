@@ -1,6 +1,14 @@
 //! Outbound updates for `SessionActor`: `send_update` and its buffered/transient/direct variants.
 //! Also xAI-notification handling and the gateway-bridge dispatch shims.
 use super::*;
+/// High-frequency per-token streaming ACP chunk updates whose `acp_event` logs are
+/// emitted at `TRACE` instead of `INFO` to avoid flooding debug logs.
+fn is_streaming_chunk_update(update: &acp::SessionUpdate) -> bool {
+    matches!(
+        update,
+        acp::SessionUpdate::AgentMessageChunk(_) | acp::SessionUpdate::AgentThoughtChunk(_)
+    )
+}
 /// Hook / image-intake diagnostics and background_tasks snapshots leave the no-output rewind window open; every other variant closes it.
 /// `HookRunStarted` fires for the prompt gate before any output, so a Ctrl+C during a slow gate must still rewind the prompt.
 pub(super) fn closes_cancel_rewind_window(update: &XaiSessionUpdate) -> bool {
@@ -379,7 +387,7 @@ impl SessionActor {
     }
     /// Tracing log for buffered xAI notifications emerging from emit_buffered.
     /// Mirrors `log_outbound_notification` for ACP.
-    /// Visible with `RUST_LOG=acp_event=info`.
+    /// Visible with `RUST_LOG=acp_event=trace`.
     fn log_outbound_xai_buffered(&self, notification: &XaiSessionNotification) {
         if !matches!(
             notification.update,
@@ -387,7 +395,7 @@ impl SessionActor {
         ) {
             return;
         }
-        tracing::info!(
+        tracing::trace!(
             target: "acp_event",
             event = "xai_buffered_notification_sent",
             session_id = %self.session_info.id,
@@ -395,6 +403,10 @@ impl SessionActor {
         );
     }
     fn log_outbound_notification(&self, notification: &acp::SessionNotification) {
+        let is_streaming_chunk = is_streaming_chunk_update(&notification.update);
+        if is_streaming_chunk && !tracing::enabled!(target: "acp_event", tracing::Level::TRACE) {
+            return;
+        }
         let meta = notification.meta.as_ref();
         let event_id = meta
             .and_then(|m| m.get("eventId"))
@@ -411,16 +423,29 @@ impl SessionActor {
         let chunk_index = meta
             .and_then(|m| m.get("chunkIndex"))
             .and_then(|v| v.as_u64());
-        tracing::info!(
-            target: "acp_event",
-            event = "agent_message_sent",
-            event_id = %event_id,
-            session_id = %self.session_info.id,
-            agent_timestamp_ms = agent_timestamp_ms,
-            update_type = %update_type,
-            chunk_index = ?chunk_index,
-            "Sending session update"
-        );
+        if is_streaming_chunk {
+            tracing::trace!(
+                target: "acp_event",
+                event = "agent_message_sent",
+                event_id = %event_id,
+                session_id = %self.session_info.id,
+                agent_timestamp_ms = agent_timestamp_ms,
+                update_type = %update_type,
+                chunk_index = ?chunk_index,
+                "Sending session update"
+            );
+        } else {
+            tracing::info!(
+                target: "acp_event",
+                event = "agent_message_sent",
+                event_id = %event_id,
+                session_id = %self.session_info.id,
+                agent_timestamp_ms = agent_timestamp_ms,
+                update_type = %update_type,
+                chunk_index = ?chunk_index,
+                "Sending session update"
+            );
+        }
     }
     pub(crate) async fn emit_notification_direct(
         &self,
@@ -1465,6 +1490,231 @@ mod xai_event_id_stamping_tests {
                 assert!(
                     numeric_seq(first) < numeric_seq(second),
                     "exit-leg delivery order must match id order too"
+                );
+            })
+            .await;
+    }
+}
+#[cfg(test)]
+mod outbound_acp_event_log_level_tests {
+    use std::sync::{Arc, Mutex};
+
+    use tracing::field::{Field, Visit};
+    use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
+
+    use super::support::create_test_actor;
+    use super::*;
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct RecordedAcpEvent {
+        level: tracing::Level,
+        update_type: Option<String>,
+        message: String,
+    }
+
+    #[derive(Default)]
+    struct AcpEventVisitor {
+        update_type: Option<String>,
+        message: String,
+    }
+
+    impl Visit for AcpEventVisitor {
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            match field.name() {
+                "message" => self.message = format!("{value:?}"),
+                "update_type" => self.update_type = Some(format!("{value:?}")),
+                _ => {}
+            }
+        }
+    }
+
+    struct CaptureAcpEvents(Arc<Mutex<Vec<RecordedAcpEvent>>>);
+
+    impl<S: tracing::Subscriber> Layer<S> for CaptureAcpEvents {
+        fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
+            let meta = event.metadata();
+            if meta.target() != "acp_event" {
+                return;
+            }
+            let mut visitor = AcpEventVisitor::default();
+            event.record(&mut visitor);
+            self.0.lock().unwrap().push(RecordedAcpEvent {
+                level: *meta.level(),
+                update_type: visitor.update_type,
+                message: visitor.message,
+            });
+        }
+    }
+
+    fn notification_with_type(
+        update: acp::SessionUpdate,
+        update_type: &str,
+    ) -> acp::SessionNotification {
+        acp::SessionNotification::new(acp::SessionId::new("test-actor"), update).meta(
+            serde_json::json!({
+                "eventId": "test-actor-1",
+                "agentTimestampMs": 1_700_000_000_000i64,
+                "updateType": update_type,
+            })
+            .as_object()
+            .cloned(),
+        )
+    }
+
+    #[tokio::test]
+    async fn streaming_chunks_log_at_trace_and_lifecycle_updates_stay_at_info() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let (gateway_tx, _gateway_rx) =
+                    tokio::sync::mpsc::unbounded_channel::<xai_acp_lib::AcpClientMessage>();
+                let (persistence_tx, _prx) =
+                    tokio::sync::mpsc::unbounded_channel::<PersistenceMsg>();
+                let actor = create_test_actor(0, 256_000, 85, gateway_tx, persistence_tx).await;
+
+                let updates = vec![
+                    notification_with_type(
+                        acp::SessionUpdate::AgentMessageChunk(acp::ContentChunk::new(
+                            acp::ContentBlock::Text(acp::TextContent::new("tok")),
+                        )),
+                        "AgentMessageChunk",
+                    ),
+                    notification_with_type(
+                        acp::SessionUpdate::AgentThoughtChunk(acp::ContentChunk::new(
+                            acp::ContentBlock::Text(acp::TextContent::new("think")),
+                        )),
+                        "AgentThoughtChunk",
+                    ),
+                    notification_with_type(
+                        acp::SessionUpdate::ToolCall(acp::ToolCall::new(
+                            acp::ToolCallId::new("call-1"),
+                            "run",
+                        )),
+                        "ToolCall",
+                    ),
+                    notification_with_type(
+                        acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
+                            acp::ToolCallId::new("call-1"),
+                            acp::ToolCallUpdateFields::new(),
+                        )),
+                        "ToolCallUpdate",
+                    ),
+                    notification_with_type(
+                        acp::SessionUpdate::Plan(acp::Plan::new(Vec::new())),
+                        "Plan",
+                    ),
+                    notification_with_type(
+                        acp::SessionUpdate::CurrentModeUpdate(acp::CurrentModeUpdate::new(
+                            acp::SessionModeId::new("plan"),
+                        )),
+                        "CurrentModeUpdate",
+                    ),
+                    notification_with_type(
+                        acp::SessionUpdate::UserMessageChunk(acp::ContentChunk::new(
+                            acp::ContentBlock::Text(acp::TextContent::new("hi")),
+                        )),
+                        "UserMessageChunk",
+                    ),
+                ];
+                let xai_delta = XaiSessionNotification {
+                    session_id: acp::SessionId::new("test-actor"),
+                    update: XaiSessionUpdate::ToolCallDeltaChunk {
+                        tool_call_id: Some("call-1".into()),
+                        tool_index: 0,
+                        name: Some("bash".into()),
+                        arguments_delta: Some("{\"cmd\":\"ls\"}".into()),
+                    },
+                    meta: None,
+                };
+
+                // At TRACE level, all events are observed with their exact levels.
+                let all_events = Arc::new(Mutex::new(Vec::new()));
+                let trace_subscriber =
+                    tracing_subscriber::registry().with(CaptureAcpEvents(Arc::clone(&all_events)));
+                tracing::subscriber::with_default(trace_subscriber, || {
+                    for n in &updates {
+                        actor.log_outbound_notification(n);
+                    }
+                    actor.log_outbound_xai_buffered(&xai_delta);
+                });
+
+                let recorded = all_events.lock().unwrap().clone();
+                assert_eq!(
+                    recorded,
+                    vec![
+                        RecordedAcpEvent {
+                            level: tracing::Level::TRACE,
+                            update_type: Some("AgentMessageChunk".into()),
+                            message: "Sending session update".into(),
+                        },
+                        RecordedAcpEvent {
+                            level: tracing::Level::TRACE,
+                            update_type: Some("AgentThoughtChunk".into()),
+                            message: "Sending session update".into(),
+                        },
+                        RecordedAcpEvent {
+                            level: tracing::Level::INFO,
+                            update_type: Some("ToolCall".into()),
+                            message: "Sending session update".into(),
+                        },
+                        RecordedAcpEvent {
+                            level: tracing::Level::INFO,
+                            update_type: Some("ToolCallUpdate".into()),
+                            message: "Sending session update".into(),
+                        },
+                        RecordedAcpEvent {
+                            level: tracing::Level::INFO,
+                            update_type: Some("Plan".into()),
+                            message: "Sending session update".into(),
+                        },
+                        RecordedAcpEvent {
+                            level: tracing::Level::INFO,
+                            update_type: Some("CurrentModeUpdate".into()),
+                            message: "Sending session update".into(),
+                        },
+                        RecordedAcpEvent {
+                            level: tracing::Level::INFO,
+                            update_type: Some("UserMessageChunk".into()),
+                            message: "Sending session update".into(),
+                        },
+                        RecordedAcpEvent {
+                            level: tracing::Level::TRACE,
+                            update_type: None,
+                            message: "Sending buffered xAI session notification".into(),
+                        },
+                    ]
+                );
+
+                // Under an INFO filter (matching firehose default for non-allowlisted
+                // `acp_event`), streaming chunks are completely suppressed while lifecycle
+                // updates remain logged.
+                let info_events = Arc::new(Mutex::new(Vec::new()));
+                let info_subscriber = tracing_subscriber::registry().with(
+                    CaptureAcpEvents(Arc::clone(&info_events))
+                        .with_filter(tracing_subscriber::filter::EnvFilter::new("info")),
+                );
+                tracing::subscriber::with_default(info_subscriber, || {
+                    for n in &updates {
+                        actor.log_outbound_notification(n);
+                    }
+                    actor.log_outbound_xai_buffered(&xai_delta);
+                });
+
+                let info_types: Vec<Option<String>> = info_events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|e| e.update_type.clone())
+                    .collect();
+                assert_eq!(
+                    info_types,
+                    vec![
+                        Some("ToolCall".into()),
+                        Some("ToolCallUpdate".into()),
+                        Some("Plan".into()),
+                        Some("CurrentModeUpdate".into()),
+                        Some("UserMessageChunk".into()),
+                    ]
                 );
             })
             .await;
