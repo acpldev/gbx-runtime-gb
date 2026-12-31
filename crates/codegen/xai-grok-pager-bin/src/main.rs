@@ -125,7 +125,7 @@ use xai_grok_update::enforce_version_policy_or_exit;
 use xai_grok_update::{UpdateConfig, auto_update};
 #[cfg(all(feature = "test-seams", debug_assertions))]
 mod test_seam {
-    const TEST_TRUSTED_PUBKEY_FILE_ENV: &str = "GROK_TEST_TRUSTED_PUBKEY_FILE";
+    const TEST_TRUSTED_PUBKEY_FILE_ENV: &str = "GBX_GROK_TEST_TRUSTED_PUBKEY_FILE";
     pub(super) fn install() {
         let Ok(path) = std::env::var(TEST_TRUSTED_PUBKEY_FILE_ENV) else {
             return;
@@ -492,7 +492,7 @@ fn ensure_control_caps(reg: &LeaderRegistration) -> Result<&LeaderCapabilities> 
 }
 /// Env override for the `grok workspace` gate: any truthy value enables the command locally, a falsy one disables it.
 /// Either way it bypasses the remote settings flag.
-const WORKSPACE_COMMAND_ENV: &str = "GROK_WORKSPACE_COMMAND";
+const WORKSPACE_COMMAND_ENV: &str = "GBX_GROK_WORKSPACE_COMMAND";
 /// One leader door's CLI identity, shared by `connect_leader_control` and `spawn_and_connect_leader`.
 struct LeaderDoorCli {
     /// The command name as the user types it (`grok workspace`); `<name> start` is its start command.
@@ -1739,7 +1739,7 @@ fn flag_dashboard_at_startup_if_requested(args: &mut PagerArgs) -> Result<()> {
         );
     }
     args.command = None;
-    unsafe { std::env::set_var("GROK_OPEN_DASHBOARD_AT_STARTUP", "1") };
+    unsafe { std::env::set_var("GBX_GROK_OPEN_DASHBOARD_AT_STARTUP", "1") };
     Ok(())
 }
 /// Kick off background work that overlaps startup. Add new prewarms here.
@@ -1751,10 +1751,10 @@ fn configure_process_env(mut args: PagerArgs) -> Result<PagerArgs> {
     let args = args.apply_cwd()?;
     unsafe {
         if let Some(mode) = args.compaction_mode.as_deref() {
-            std::env::set_var("GROK_COMPACTION_MODE", mode);
+            std::env::set_var("GBX_GROK_COMPACTION_MODE", mode);
         }
         if let Some(detail) = args.compaction_detail.as_deref() {
-            std::env::set_var("GROK_COMPACTION_DETAIL", detail);
+            std::env::set_var("GBX_GROK_COMPACTION_DETAIL", detail);
         }
         if args.chat() {
             std::env::set_var(xai_grok_shell::agent::chat_modes::GROK_CHAT_MODE_ENV, "1");
@@ -1763,25 +1763,25 @@ fn configure_process_env(mut args: PagerArgs) -> Result<PagerArgs> {
             std::env::set_var(xai_grok_shell::leader::LEADER_SOCKET_ENV, socket);
         }
         if args.log_sampling {
-            std::env::set_var("GROK_LOG_SAMPLING", "1");
+            std::env::set_var("GBX_GROK_LOG_SAMPLING", "1");
         }
         if let Some(path) = args.debug_file.as_deref() {
-            std::env::set_var("GROK_DEBUG_LOG", path);
-            std::env::remove_var("GROK_LOG_FILE");
+            std::env::set_var("GBX_GROK_DEBUG_LOG", path);
+            std::env::remove_var("GBX_GROK_LOG_FILE");
         }
         if args.debug || args.debug_file.is_some() {
-            if std::env::var_os("GROK_DEBUG_LOG").is_none() {
-                std::env::set_var("GROK_DEBUG_LOG", "1");
+            if std::env::var_os("GBX_GROK_DEBUG_LOG").is_none() {
+                std::env::set_var("GBX_GROK_DEBUG_LOG", "1");
             }
-            if std::env::var_os("GROK_HOOKS_LOG").is_none() {
-                std::env::set_var("GROK_HOOKS_LOG", "1");
+            if std::env::var_os("GBX_GROK_HOOKS_LOG").is_none() {
+                std::env::set_var("GBX_GROK_HOOKS_LOG", "1");
             }
         }
     }
     Ok(args)
 }
 const RUNTIME_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
-const GROK_WORKER_THREADS_ENV: &str = "GROK_WORKER_THREADS";
+const GROK_WORKER_THREADS_ENV: &str = "GBX_GROK_WORKER_THREADS";
 /// tokio defaults to one worker per logical CPU.
 /// On a host with hundreds of CPUs that can exhaust a cgroup thread budget at startup and abort under `panic = "abort"`.
 /// A terminal UI is I/O-bound, so cap at 8.
@@ -2594,7 +2594,7 @@ fn build_update_config() -> UpdateConfig {
                 xai_grok_shell::agent::config::EndpointsConfig::default().deployment_key;
         }
     });
-    config.npm_registry = std::env::var(obfstr::obfstr!("GROK_NPM_REGISTRY"))
+    config.npm_registry = std::env::var(obfstr::obfstr!("GBX_GROK_NPM_REGISTRY"))
         .ok()
         .or_else(xai_grok_shell::util::config::load_npm_registry_sync);
     if let Ok(root) = xai_grok_shell::config::load_effective_config_disk_only()
@@ -2618,14 +2618,17 @@ async fn run_update_blocking(update_config: &UpdateConfig) -> bool {
 }
 /// Central gate for auto-update checks; add new suppression rules here, not at call sites.
 fn should_check_for_updates(no_auto_update_flag: bool) -> bool {
-    if cfg!(debug_assertions) {
+    if cfg!(debug_assertions)
+        || !xai_grok_config::Distribution::current()
+            .allows(xai_grok_config::Capability::RemoteFetch)
+    {
         return false;
     }
     !is_opted_out_of_updates(no_auto_update_flag)
 }
 fn is_opted_out_of_updates(no_auto_update_flag: bool) -> bool {
     no_auto_update_flag
-        || std::env::var_os("GROK_DISABLE_AUTOUPDATER")
+        || std::env::var_os("GBX_GROK_DISABLE_AUTOUPDATER")
             .is_some_and(|v| env_flag_enabled(&v.to_string_lossy()))
 }
 /// Gate for the stdio agent's background auto-update: only the direct stdio agent, from the managed install.
@@ -2695,6 +2698,26 @@ async fn run_update_command(
 ) -> Result<()> {
     if json && !check {
         anyhow::bail!("--json requires --check");
+    }
+    if !xai_grok_config::Distribution::current().allows(xai_grok_config::Capability::RemoteFetch) {
+        if check && json {
+            let status = auto_update::UpdateStatus {
+                current_version: xai_grok_version::VERSION.to_string(),
+                latest_version: None,
+                update_available: false,
+                installer: Some("gbx".to_string()),
+                channel: "gbx".to_string(),
+                auto_update: Some(false),
+                error: None,
+            };
+            auto_update::print_update_status(&status, true)?;
+        } else {
+            println!(
+                "gbx-runtime v{} updates are managed by gbx. Upgrade gbx to update the runtime.",
+                xai_grok_version::VERSION
+            );
+        }
+        return Ok(());
     }
     let mut update_config = base_update_config.clone();
     if check {
@@ -3163,11 +3186,11 @@ mod tests {
             "soft subcommand must be consumed so the interactive path runs",
         );
         assert_eq!(
-            std::env::var("GROK_OPEN_DASHBOARD_AT_STARTUP").as_deref(),
+            std::env::var("GBX_GROK_OPEN_DASHBOARD_AT_STARTUP").as_deref(),
             Ok("1"),
             "startup hook flag must be set",
         );
-        unsafe { std::env::remove_var("GROK_OPEN_DASHBOARD_AT_STARTUP") };
+        unsafe { std::env::remove_var("GBX_GROK_OPEN_DASHBOARD_AT_STARTUP") };
     }
     /// `grok dashboard --no-leader` is allowed.
     /// The dashboard does not require a leader, so the combination launches into the dashboard in non-leader mode.
@@ -3184,24 +3207,24 @@ mod tests {
             "soft subcommand must be consumed so the interactive path runs",
         );
         assert_eq!(
-            std::env::var("GROK_OPEN_DASHBOARD_AT_STARTUP").as_deref(),
+            std::env::var("GBX_GROK_OPEN_DASHBOARD_AT_STARTUP").as_deref(),
             Ok("1"),
             "startup hook flag must be set",
         );
-        unsafe { std::env::remove_var("GROK_OPEN_DASHBOARD_AT_STARTUP") };
+        unsafe { std::env::remove_var("GBX_GROK_OPEN_DASHBOARD_AT_STARTUP") };
     }
     /// `GROK_AGENT_DASHBOARD=0` disables the feature; the subcommand must error visibly before the TUI starts.
     #[serial_test::serial(GROK_AGENT_DASHBOARD)]
     #[test]
     fn dashboard_subcommand_errors_when_disabled() {
-        unsafe { std::env::set_var("GROK_AGENT_DASHBOARD", "0") };
+        unsafe { std::env::set_var("GBX_GROK_AGENT_DASHBOARD", "0") };
         let mut args = PagerArgs::try_parse_from(["grok", "dashboard"]).unwrap();
         let result = flag_dashboard_at_startup_if_requested(&mut args);
-        unsafe { std::env::remove_var("GROK_AGENT_DASHBOARD") };
+        unsafe { std::env::remove_var("GBX_GROK_AGENT_DASHBOARD") };
         let err = result.expect_err("disabled dashboard must error");
         assert!(err.to_string().contains("disabled"), "got: {err}");
         assert!(
-            std::env::var("GROK_OPEN_DASHBOARD_AT_STARTUP").is_err(),
+            std::env::var("GBX_GROK_OPEN_DASHBOARD_AT_STARTUP").is_err(),
             "failure path must not flag the startup hook",
         );
     }
@@ -3242,13 +3265,13 @@ mod tests {
     #[serial_test::serial(GROK_WORKSPACE_COMMAND)]
     #[test]
     fn workspace_command_env_override_parsing() {
-        unsafe { std::env::remove_var("GROK_WORKSPACE_COMMAND") };
+        unsafe { std::env::remove_var("GBX_GROK_WORKSPACE_COMMAND") };
         assert_eq!(workspace_command_env_override(), None);
-        unsafe { std::env::set_var("GROK_WORKSPACE_COMMAND", "1") };
+        unsafe { std::env::set_var("GBX_GROK_WORKSPACE_COMMAND", "1") };
         assert_eq!(workspace_command_env_override(), Some(true));
-        unsafe { std::env::set_var("GROK_WORKSPACE_COMMAND", "off") };
+        unsafe { std::env::set_var("GBX_GROK_WORKSPACE_COMMAND", "off") };
         assert_eq!(workspace_command_env_override(), Some(false));
-        unsafe { std::env::remove_var("GROK_WORKSPACE_COMMAND") };
+        unsafe { std::env::remove_var("GBX_GROK_WORKSPACE_COMMAND") };
     }
     fn make_state() -> std::sync::Mutex<StdioReplayState> {
         std::sync::Mutex::new(StdioReplayState::default())

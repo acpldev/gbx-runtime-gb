@@ -364,16 +364,16 @@ pub struct SkillsClient {
 
 impl SkillsClient {
     pub fn new(auth: Arc<AuthManager>) -> Self {
-        let base_url = std::env::var("GROK_SKILLS_BASE_URL")
+        let base_url = std::env::var("GBX_GROK_SKILLS_BASE_URL")
             .ok()
             .filter(|s| !s.is_empty())
             .or_else(|| {
-                std::env::var("GROK_CONVERSATIONS_BASE_URL")
+                std::env::var("GBX_GROK_CONVERSATIONS_BASE_URL")
                     .ok()
                     .filter(|s| !s.is_empty())
             })
             .or_else(|| {
-                std::env::var("GROK_CODE_WEB_URL")
+                std::env::var("GBX_GROK_CODE_WEB_URL")
                     .ok()
                     .filter(|s| !s.is_empty())
             })
@@ -417,6 +417,9 @@ impl SkillsClient {
 
     /// Grok.com product Skills require first-party session auth (the same gate as managed MCP and sibling grok.com clients), not plain BYOK API keys.
     async fn require_skills_auth(&self) -> Result<xai_grok_login::GrokAuth, SkillsError> {
+        if !crate::util::config::resolve_remote_fetch_enabled() {
+            return Err(SkillsError::NoAuth);
+        }
         let auth = self.auth.auth().await.map_err(|_| SkillsError::NoAuth)?;
         if !auth.is_managed_mcp_eligible() {
             return Err(SkillsError::NoAuth);

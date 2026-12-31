@@ -419,6 +419,8 @@ impl FeedbackManager {
 
     pub fn is_enabled(&self) -> bool {
         self.config.feedback_enabled
+            && xai_grok_config::Distribution::current()
+                .allows(xai_grok_config::Capability::Telemetry)
     }
 
     pub fn feedback_client(&self) -> Option<&FeedbackClient> {
@@ -499,7 +501,7 @@ impl FeedbackManager {
             return; // No client, use defaults
         };
 
-        if self.config.feedback_enabled {
+        if self.is_enabled() {
             match client.get_feedback_config().await {
                 Ok(config) => {
                     let mut heuristics = self.heuristics.write().await;
@@ -534,7 +536,7 @@ impl FeedbackManager {
         &self,
         prompt_id: Option<String>,
     ) -> Option<FeedbackRequest> {
-        if !self.config.feedback_enabled {
+        if !self.is_enabled() {
             return None;
         }
 
@@ -1020,7 +1022,7 @@ const SHUTDOWN_EMPTY_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 /// Fleets on slow networks may raise it with `GROK_SESSION_EXIT_DRAIN_SECS`, up to [`SHUTDOWN_DRAIN_HARD_MAX`].
 /// Raising it does not slow the empty-session fast path.
 fn nonempty_drain_budget(config_timeout: Duration) -> Duration {
-    let cap = std::env::var("GROK_SESSION_EXIT_DRAIN_SECS")
+    let cap = std::env::var("GBX_GROK_SESSION_EXIT_DRAIN_SECS")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .map(Duration::from_secs)

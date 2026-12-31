@@ -46,7 +46,7 @@ pub(crate) fn build_base_resource(client: OtelClientInfo) -> opentelemetry_sdk::
         resource_attrs.push(opentelemetry::KeyValue::new("terminal.type", terminal_type));
     }
     opentelemetry_sdk::Resource::builder_empty()
-        .with_service_name("grok-cli")
+        .with_service_name("gbx-runtime")
         .with_attributes(resource_attrs)
         .build()
 }

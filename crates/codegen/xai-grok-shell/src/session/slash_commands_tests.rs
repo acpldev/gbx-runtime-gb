@@ -594,7 +594,6 @@ fn available_commands_orders_builtins_first() {
             "plugins",
             "reload-plugins",
             "session-info",
-            "feedback",
             "deep-research",
             "workflow",
             "goal",
@@ -890,28 +889,28 @@ fn pager_blocked_shell_command_skill_is_advertised_qualified() {
 
 #[test]
 fn plugin_skill_colliding_with_pager_builtin_is_advertised_qualified() {
-    let mut skill = make_scoped_skill("login", SkillScope::Plugin);
+    let mut skill = make_scoped_skill("theme", SkillScope::Plugin);
     skill.plugin_name = Some("acme".into());
     let commands = available_commands(&[skill], all_gated(), &[]);
 
     assert!(
-        !commands.iter().any(|c| c.name == "login"),
-        "colliding skill must not take the bare name (pager owns /login)"
+        !commands.iter().any(|c| c.name == "theme"),
+        "colliding skill must not take the bare name (pager owns /theme)"
     );
     let cmd = commands
         .iter()
-        .find(|c| c.name == "acme:login")
-        .expect("plugin skill stays reachable as /acme:login");
+        .find(|c| c.name == "acme:theme")
+        .expect("plugin skill stays reachable as /acme:theme");
     let meta = cmd.meta.as_ref().expect("skill meta");
     assert_eq!(meta.get("scope").and_then(|v| v.as_str()), Some("plugin"));
-    assert_eq!(meta.get("bareName").and_then(|v| v.as_str()), Some("login"));
+    assert_eq!(meta.get("bareName").and_then(|v| v.as_str()), Some("theme"));
     assert_eq!(
         meta.get("pluginName").and_then(|v| v.as_str()),
         Some("acme")
     );
     assert_eq!(
         meta.get("qualifiedName").and_then(|v| v.as_str()),
-        Some("acme:login")
+        Some("acme:theme")
     );
 }
 
@@ -1196,11 +1195,11 @@ fn make_plugin_skill(name: &str, plugin: &str) -> SkillInfo {
 
 #[test]
 fn plugin_login_skill_resolves_by_qualified_name_only() {
-    let skills = vec![make_plugin_skill("login", "acme")];
+    let skills = vec![make_plugin_skill("theme", "acme")];
 
     assert!(
         resolve(
-            vec![text_block("/login")],
+            vec![text_block("/theme")],
             &skills,
             all_gated(),
             SkillSlashRewrite::default(),
@@ -1210,7 +1209,7 @@ fn plugin_login_skill_resolves_by_qualified_name_only() {
     );
 
     let outcome = resolve(
-        vec![text_block("/acme:login now")],
+        vec![text_block("/acme:theme now")],
         &skills,
         all_gated(),
         SkillSlashRewrite::default(),
@@ -1218,41 +1217,43 @@ fn plugin_login_skill_resolves_by_qualified_name_only() {
     )
     .unwrap_err();
     let skill = first_skill(outcome);
-    assert_eq!(skill.name, "acme:login");
+    assert_eq!(skill.name, "acme:theme");
     assert_eq!(skill.args, "now");
     assert_eq!(skill.plugin_name.as_deref(), Some("acme"));
 }
 
 #[test]
 fn inspect_reserved_names_exclude_gated_shell_builtins() {
-    assert!(super::is_reserved_slash_name("login"));
-    assert!(super::is_reserved_slash_name("Login"));
+    assert!(super::is_reserved_slash_name("theme"));
+    assert!(super::is_reserved_slash_name("Theme"));
     assert!(super::is_reserved_slash_name("delete"));
     assert!(super::is_reserved_slash_name("compact"));
     assert!(super::is_reserved_slash_name("hooks-add"));
     assert!(super::is_reserved_slash_name("HOOKS-ADD"));
+    assert!(!super::is_reserved_slash_name("feedback"));
+    assert!(!super::is_reserved_slash_name("login"));
     assert!(!super::is_reserved_slash_name("goal"));
     assert!(!super::is_reserved_slash_name("deploy"));
 }
 
 #[test]
 fn mixed_case_pager_collision_is_advertised_qualified_lowercase() {
-    let skills = vec![make_scoped_skill("Login", SkillScope::Local)];
+    let skills = vec![make_scoped_skill("Theme", SkillScope::Local)];
     let commands = available_commands(&skills, all_gated(), &[]);
     let names: Vec<&str> = commands.iter().map(|c| c.name.as_str()).collect();
     assert!(
-        !names.contains(&"Login") && !names.contains(&"login"),
+        !names.contains(&"Theme") && !names.contains(&"theme"),
         "mixed-case colliding skill must not take the bare name, got {names:?}"
     );
     let cmd = commands
         .iter()
-        .find(|c| c.name == "local:login")
+        .find(|c| c.name == "local:theme")
         .expect("pager folds ACP names; advertised form must be lowercase qualified");
     let meta = cmd.meta.as_ref().expect("skill meta");
-    assert_eq!(meta.get("bareName").and_then(|v| v.as_str()), Some("Login"));
+    assert_eq!(meta.get("bareName").and_then(|v| v.as_str()), Some("Theme"));
     assert_eq!(
         meta.get("qualifiedName").and_then(|v| v.as_str()),
-        Some("local:login")
+        Some("local:theme")
     );
 }
 
@@ -1340,13 +1341,13 @@ fn same_qualified_name_differing_only_by_case_is_withheld() {
 
 #[test]
 fn mixed_case_workflow_does_not_take_reserved_name() {
-    let workflows = vec![listing("Login"), listing("Review")];
+    let workflows = vec![listing("Theme"), listing("Review")];
     let names: Vec<String> = available_commands(&[], all_gated(), &workflows)
         .into_iter()
         .map(|c| c.name)
         .collect();
     assert!(
-        !names.iter().any(|n| n.eq_ignore_ascii_case("login")),
+        !names.iter().any(|n| n.eq_ignore_ascii_case("theme")),
         "{names:?}"
     );
     assert!(names.iter().any(|n| n == "Review"), "{names:?}");
@@ -1388,19 +1389,29 @@ fn feedback_does_not_resolve_when_disabled() {
 }
 
 #[test]
-fn feedback_resolves_when_enabled() {
-    let outcome = resolve(
-        vec![text_block("/feedback hello")],
-        &[],
-        all_gated(),
-        SkillSlashRewrite::default(),
-        &[],
-    )
-    .unwrap_err();
-    assert!(matches!(
-        outcome,
-        SlashCommandOutcome::Builtin(BuiltinAction::Feedback { ref text }) if text == "hello"
-    ));
+fn feedback_is_disabled_under_gbx_distribution() {
+    // Under Distribution::GBX (Telemetry withheld), BuiltinGate::Feedback is always off
+    // even when feedback=true, so `/feedback hi` never advertises or resolves to BuiltinAction::Feedback.
+    assert!(
+        !all_gated().allows(BuiltinGate::Feedback),
+        "BuiltinGate::Feedback must be disabled under Distribution::GBX"
+    );
+    let advertised = advertised_names(all_gated());
+    assert!(
+        !advertised.iter().any(|n| n == "feedback"),
+        "/feedback must not be advertised under Distribution::GBX: {advertised:?}"
+    );
+    assert!(
+        resolve(
+            vec![text_block("/feedback hi")],
+            &[],
+            all_gated(),
+            SkillSlashRewrite::default(),
+            &[],
+        )
+        .is_ok(),
+        "/feedback hi must not resolve to BuiltinAction::Feedback under Distribution::GBX"
+    );
 }
 
 fn advertised_names_with(availability: CommandAvailability) -> Vec<String> {

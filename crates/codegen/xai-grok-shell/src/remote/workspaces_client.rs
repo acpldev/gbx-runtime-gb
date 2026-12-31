@@ -63,9 +63,9 @@ pub struct WorkspacesClient {
 impl WorkspacesClient {
     pub fn new(auth: Arc<AuthManager>) -> Self {
         let base_url = first_nonempty_env(&[
-            "GROK_WORKSPACES_BASE_URL",
-            "GROK_CONVERSATIONS_BASE_URL",
-            "GROK_CODE_WEB_URL",
+            "GBX_GROK_WORKSPACES_BASE_URL",
+            "GBX_GROK_CONVERSATIONS_BASE_URL",
+            "GBX_GROK_CODE_WEB_URL",
         ])
         .unwrap_or_else(|| GROK_WEB_URL.to_string());
         Self {
@@ -76,6 +76,9 @@ impl WorkspacesClient {
     }
 
     pub(crate) async fn list_workspaces(&self, q: &WsQuery) -> Result<ListWorkspacesPage, WsError> {
+        if !crate::util::config::resolve_remote_fetch_enabled() {
+            return Err(WsError::NoOauth);
+        }
         let auth = self.auth.auth().await.map_err(|_| WsError::NoOauth)?;
         if !auth.is_xai_auth() {
             return Err(WsError::NoOauth);

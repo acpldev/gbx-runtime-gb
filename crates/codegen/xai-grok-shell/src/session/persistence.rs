@@ -2733,6 +2733,9 @@ fn init_remote_sync(
     storage_mode: StorageMode,
     auth_manager: Option<Arc<xai_grok_login::AuthManager>>,
 ) -> io::Result<Option<RemoteSync>> {
+    if !crate::util::config::resolve_remote_fetch_enabled() {
+        return Ok(None);
+    }
     match storage_mode {
         StorageMode::Local => Ok(None),
         StorageMode::Writeback => {
@@ -2768,6 +2771,9 @@ fn init_remote_sync(
 /// Pull a session from the backend if not found locally.
 /// Returns the pulled session's [`Info`] (cwd may differ from caller's on different machines), or `None` if not found or on error.
 async fn try_pull_from_remote(info: &Info, client: &crate::remote::BackendClient) -> Option<Info> {
+    if !crate::util::config::resolve_remote_fetch_enabled() {
+        return None;
+    }
     // BackendClient resolves auth internally via its auth_manager.
     client.auth_manager.as_ref()?;
 

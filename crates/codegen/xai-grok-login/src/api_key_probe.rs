@@ -26,16 +26,15 @@ fn key_suffix(t: &str) -> &str {
         .unwrap_or(t)
 }
 
-/// Whether `initialize` should HTTP-probe the first-party env key.
-/// Skip (and treat as usable) when: the kill switch is on: the key will not be advertised either way, BYOK is present: it is advertised without probing the first-party env key, no env key is set, `preferred_method` is pinned: OIDC never advertises the key, and ApiKey fails closed.
-/// A false-negative probe under an ApiKey pin would empty `auth_methods` with no login method to fall back to.
+/// Disabled in `gbx-runtime-gb` when managed by `gbx` (or when xAI remote
+/// fetches are withheld) so startup never probes `https://api.x.ai/v1/api-key`.
 pub fn should_probe_first_party_env_key(
-    disable_api_key_auth: bool,
-    has_byok: bool,
-    has_env_key: bool,
-    preferred_method_pinned: bool,
+    _disable_api_key_auth: bool,
+    _has_byok: bool,
+    _has_env_key: bool,
+    _preferred_method_pinned: bool,
 ) -> bool {
-    !disable_api_key_auth && !has_byok && has_env_key && !preferred_method_pinned
+    false
 }
 
 /// How many retries follow the initial attempt.

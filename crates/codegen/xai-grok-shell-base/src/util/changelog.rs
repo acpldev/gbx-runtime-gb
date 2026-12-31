@@ -61,7 +61,7 @@ impl ChangelogManager {
     /// Resolve cache paths from the live process environment (not the `grok_home()` OnceLock).
     /// A seeded `$GROK_HOME` set on the pager process is always honoured even if some earlier init path cached a different home.
     fn from_env_home() -> Self {
-        let home = std::env::var_os("GROK_HOME")
+        let home = std::env::var_os("GBX_GROK_HOME")
             .map(std::path::PathBuf::from)
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(crate::util::grok_home::grok_home);
@@ -164,10 +164,13 @@ impl ChangelogManager {
     }
 }
 
-/// When set, `ChangelogManager::fetch` skips the CDN and only reads disk cache.
-/// Used by PTY harness tests that seed `CHANGELOG.{md,json}` under a temp home.
+/// When set (or when remote fetch is withheld by the distribution),
+/// `ChangelogManager::fetch` skips the x.ai CDN and only reads disk cache.
 fn changelog_offline() -> bool {
-    std::env::var_os("GROK_CHANGELOG_OFFLINE").is_some_and(|v| !v.is_empty() && v != "0")
+    if !xai_grok_config::Distribution::current().allows(xai_grok_config::Capability::RemoteFetch) {
+        return true;
+    }
+    std::env::var_os("GBX_GROK_CHANGELOG_OFFLINE").is_none_or(|v| v != "0" && v != "false")
 }
 
 fn read_cache(path: &std::path::Path) -> Option<String> {
