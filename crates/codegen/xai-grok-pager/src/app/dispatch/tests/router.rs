@@ -3011,3 +3011,190 @@ fn agent_ref(app: &AppView, id: AgentId) -> &AgentView {
     };
     agent
 }
+
+#[test]
+fn context_guard_intercepts_model_switch_and_chains_compact_then_switch() {
+    use crate::app::actions::TaskResult;
+    use crate::app::dispatch::task_result::dispatch_task_result;
+    use crate::views::context_guard::ContextSwitchGuardChoice;
+    use crate::views::modal::ActiveModal;
+
+    let mut app = test_app_with_agent();
+    let id = AgentId(0);
+    let large_id = acp::ModelId::new(std::sync::Arc::from("large-1m"));
+    let small_id = acp::ModelId::new(std::sync::Arc::from("small-200k"));
+    let text_only_id = acp::ModelId::new(std::sync::Arc::from("text-only"));
+
+    {
+        let agent = app.agents.get_mut(&id).unwrap();
+        let small_meta = serde_json::json!({
+            "context_window": 200_000u64,
+            "compact_threshold_pct": 0.85,
+            "input_modalities": ["text", "image"],
+        });
+        let text_meta = serde_json::json!({
+            "context_window": 1_000_000u64,
+            "input_modalities": ["text"],
+        });
+        agent.session.models.available.insert(
+            large_id.clone(),
+            acp::ModelInfo::new(large_id.clone(), "Large 1M".to_string()),
+        );
+        agent.session.models.available.insert(
+            small_id.clone(),
+            acp::ModelInfo::new(small_id.clone(), "Small 200K".to_string())
+                .meta(small_meta.as_object().cloned()),
+        );
+        agent.session.models.available.insert(
+            text_only_id.clone(),
+            acp::ModelInfo::new(text_only_id.clone(), "Text Only".to_string())
+                .meta(text_meta.as_object().cloned()),
+        );
+        agent.session.models.set_current(large_id.clone(), None);
+        // 180K >= 200K * 0.85 (170K) -> must guard.
+        agent.apply_context_used(180_000, 1_000_000);
+    }
+
+    // 1. SwitchModel opens ContextSwitchGuard instead of switching immediately.
+    let effects = dispatch(
+        Action::SwitchModel(ModelChoice::new(small_id.clone())),
+        &mut app,
+    );
+    assert!(effects.is_empty(), "guard must block immediate switch");
+    assert!(matches!(
+        agent_ref(&app, id).active_modal,
+        Some(ActiveModal::ContextSwitchGuard { ref warning, .. })
+            if warning.window_exceeded && !warning.image_incompatible
+    ));
+
+    // 2. Choosing CompactThenSwitch starts compaction and queues the pending switch.
+    let compact_effects = dispatch(
+        Action::ResolveContextSwitchGuard(ContextSwitchGuardChoice::CompactThenSwitch),
+        &mut app,
+    );
+    assert!(
+        matches!(compact_effects.as_slice(), [Effect::Compact { .. }]),
+        "expected Effect::Compact, got {compact_effects:?}"
+    );
+    assert!(agent_ref(&app, id).active_modal.is_none());
+    assert!(agent_ref(&app, id).pending_switch_after_compact.is_some());
+
+    // 3. CompactComplete(Ok(())) auto-executes the deferred model switch!
+    let post_compact_effects = dispatch_task_result(
+        TaskResult::CompactComplete {
+            agent_id: id,
+            result: Ok(()),
+        },
+        &mut app,
+    );
+    assert!(
+        post_compact_effects.iter().any(
+            |e| matches!(e, Effect::SwitchModel { choice, .. } if choice.model_id == small_id)
+        ),
+        "expected deferred SwitchModel after compact, got {post_compact_effects:?}"
+    );
+    assert!(agent_ref(&app, id).pending_switch_after_compact.is_none());
+
+    // 4. Image-incompatible target triggers guard when session has images, and SwitchAnyway proceeds.
+    app.agents.get_mut(&id).unwrap().session_has_images = true;
+    app.agents
+        .get_mut(&id)
+        .unwrap()
+        .session
+        .model_switch_pending = false;
+    let img_effects = dispatch(Action::SetDefaultModel(text_only_id.clone()), &mut app);
+    assert!(img_effects.is_empty());
+    assert!(matches!(
+        agent_ref(&app, id).active_modal,
+        Some(ActiveModal::ContextSwitchGuard { ref warning, .. })
+            if !warning.window_exceeded && warning.image_incompatible
+    ));
+
+    let anyway_effects = dispatch(
+        Action::ResolveContextSwitchGuard(ContextSwitchGuardChoice::SwitchAnyway),
+        &mut app,
+    );
+    assert!(
+        anyway_effects.iter().any(
+            |e| matches!(e, Effect::SwitchModel { choice, .. } if choice.model_id == text_only_id)
+        ),
+        "SwitchAnyway must execute SwitchModel, got {anyway_effects:?}"
+    );
+
+    // 5. Cancel closes modal with no effects.
+    app.agents
+        .get_mut(&id)
+        .unwrap()
+        .session
+        .model_switch_pending = false;
+    app.agents
+        .get_mut(&id)
+        .unwrap()
+        .session
+        .models
+        .set_current(large_id, None);
+    let _ = dispatch(Action::SetDefaultModel(small_id), &mut app);
+    assert!(matches!(
+        agent_ref(&app, id).active_modal,
+        Some(ActiveModal::ContextSwitchGuard { .. })
+    ));
+    let cancel_effects = dispatch(
+        Action::ResolveContextSwitchGuard(ContextSwitchGuardChoice::Cancel),
+        &mut app,
+    );
+    assert!(cancel_effects.is_empty());
+    assert!(agent_ref(&app, id).active_modal.is_none());
+}
+
+#[test]
+fn context_guard_provider_switch_checks_cached_provider_caps() {
+    use xai_grok_shell::gbx_control::{ModelOption, ProviderSummary, ProvidersResponse};
+
+    let mut app = test_app_with_agent();
+    let id = AgentId(0);
+    {
+        let agent = app.agents.get_mut(&id).unwrap();
+        agent.apply_context_used(190_000, 1_000_000);
+        agent.session_has_images = true;
+    }
+
+    let providers = ProvidersResponse {
+        active: "claude".into(),
+        providers: vec![ProviderSummary {
+            name: "deepseek".into(),
+            kind: "api".into(),
+            protocol: "OpenAI".into(),
+            plan: String::new(),
+            default_model: "deepseek-reasoner".into(),
+            models: vec!["deepseek-reasoner".into()],
+            model_options: vec![ModelOption {
+                id: "deepseek-reasoner".into(),
+                name: "DeepSeek Reasoner".into(),
+                context_window: Some(128_000),
+                compact_threshold_pct: Some(0.85),
+                input_modalities: vec!["text".into()],
+                ..Default::default()
+            }],
+            effort_level: String::new(),
+            active: false,
+        }],
+    };
+
+    let opened = crate::app::dispatch::router::maybe_open_provider_switch_guard(
+        app.agents.get_mut(&id).unwrap(),
+        &providers,
+        "deepseek",
+        None,
+        None,
+        false,
+    );
+    assert!(
+        opened,
+        "provider switch must trigger context+modality guard"
+    );
+    assert!(matches!(
+        agent_ref(&app, id).active_modal,
+        Some(crate::views::modal::ActiveModal::ContextSwitchGuard { ref warning, .. })
+            if warning.window_exceeded && warning.image_incompatible
+    ));
+}

@@ -449,6 +449,22 @@ impl AgentView {
             return self.apply_usage_modal_outcome(outcome);
         }
 
+        // ContextSwitchGuard: arrow / 1-2-3 / Enter / Esc routing.
+        if let ActiveModal::ContextSwitchGuard {
+            selected, window, ..
+        } = modal
+        {
+            return match crate::views::context_guard::handle_guard_key(window, selected, key) {
+                crate::views::context_guard::GuardModalKeyOutcome::Changed => InputOutcome::Changed,
+                crate::views::context_guard::GuardModalKeyOutcome::Unchanged => {
+                    InputOutcome::Unchanged
+                }
+                crate::views::context_guard::GuardModalKeyOutcome::Resolved(choice) => {
+                    InputOutcome::Action(Action::ResolveContextSwitchGuard(choice))
+                }
+            };
+        }
+
         // ResetSettingsConfirm: y/n routing
         // Handled before the generic char-match so Esc/F2/Ctrl+, route to Cancel (not modal close)
         if let Some(ActiveModal::ResetSettingsConfirm { modal, .. }) = self.active_modal.as_ref() {
@@ -500,6 +516,7 @@ impl AgentView {
             | ActiveModal::MemoryBrowser { .. }
             | ActiveModal::Settings { .. }
             | ActiveModal::UsageInfo { .. }
+            | ActiveModal::ContextSwitchGuard { .. }
             | ActiveModal::ResetSettingsConfirm { .. }
             | ActiveModal::RememberNoteReview { .. } => unreachable!(),
         }
@@ -1587,6 +1604,19 @@ impl AgentView {
             return self.apply_usage_modal_outcome(outcome);
         }
 
+        // ContextSwitchGuard: close-button / outside-click cancels.
+        if let Some(ActiveModal::ContextSwitchGuard { window, .. }) = &mut self.active_modal {
+            return match mw::handle_modal_mouse(window, mouse.kind, mouse.column, mouse.row) {
+                ModalWindowOutcome::CloseRequested => {
+                    InputOutcome::Action(Action::ResolveContextSwitchGuard(
+                        crate::views::context_guard::ContextSwitchGuardChoice::Cancel,
+                    ))
+                }
+                ModalWindowOutcome::Handled => InputOutcome::Changed,
+                _ => InputOutcome::Unchanged,
+            };
+        }
+
         // ResetSettingsConfirm: route mouse events through the modal-window chrome
         if let Some(ActiveModal::ResetSettingsConfirm { settings_state, .. }) =
             &mut self.active_modal
@@ -2379,6 +2409,16 @@ impl AgentView {
                     self.credit_balance.as_ref(),
                     compact,
                     &theme,
+                );
+            } else if let modal::ActiveModal::ContextSwitchGuard {
+                warning,
+                selected,
+                window,
+                ..
+            } = active_modal
+            {
+                crate::views::context_guard::render_context_switch_guard(
+                    buf, area, warning, *selected, window, compact, &theme,
                 );
             } else if let modal::ActiveModal::MemoryBrowser { state: mem_state } = active_modal {
                 crate::views::memory_modal::render_memory_modal(buf, area, mem_state, compact);

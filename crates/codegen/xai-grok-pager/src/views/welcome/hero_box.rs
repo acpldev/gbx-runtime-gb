@@ -29,6 +29,13 @@ const UPGRADE_CTA_ROWS: u16 = 2;
 const HERO_SUBTITLE: &str =
     "Switch providers with /provider · models with /model · quota with /usage";
 
+fn hero_subtitle() -> &'static str {
+    crate::gbx_i18n::t(
+        "输入 /provider 切换服务商 · /model 切换模型 · /usage 查看配额",
+        HERO_SUBTITLE,
+    )
+}
+
 use super::logo::LogoTier;
 use super::{PROMPT_HEIGHT, VERSION_GAP};
 
@@ -327,7 +334,7 @@ pub(super) fn render_hero_box(
         buf.set_span(
             layout.hero_subtitle.x,
             layout.hero_subtitle.y,
-            &Span::styled(HERO_SUBTITLE, subtitle_style),
+            &Span::styled(hero_subtitle(), subtitle_style),
             layout.hero_subtitle.width,
         );
     }

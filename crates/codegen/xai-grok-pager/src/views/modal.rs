@@ -301,6 +301,13 @@ pub enum ActiveModal {
     UsageInfo {
         state: Box<crate::views::usage_modal::UsageInfoModalState>,
     },
+    /// Pre-switch context-window / image compatibility guard modal before `/model` or `/provider`.
+    ContextSwitchGuard {
+        warning: crate::views::context_guard::ContextSwitchGuardWarning,
+        target: crate::views::context_guard::PendingSwitchTarget,
+        selected: usize,
+        window: ModalWindowState,
+    },
     /// Reset-settings confirmation, stacked above Settings. The underlying `SettingsModalState` is
     /// moved in/out so cancel preserves the user's filter/scroll position. The setting key lives only
     /// here (single source of truth for dispatch).
@@ -464,7 +471,7 @@ fn default_palette_entries_for(
             command: PaletteCommand::SlashCommand("/context".into()),
         },
         PaletteEntry {
-            label: "Usage & Quotas".into(),
+            label: crate::gbx_i18n::t("用量与配额", "Usage & Quotas").into(),
             shortcut: "/usage".into(),
             command: PaletteCommand::SlashCommand("/usage".into()),
         },
@@ -484,9 +491,14 @@ fn default_palette_entries_for(
             command: PaletteCommand::SectionHeader("Model & Input".into()),
         },
         PaletteEntry {
-            label: "Switch Provider".into(),
+            label: crate::gbx_i18n::t("切换 Provider", "Switch Provider").into(),
             shortcut: "/provider".into(),
             command: PaletteCommand::SlashCommand("/provider ".into()),
+        },
+        PaletteEntry {
+            label: crate::gbx_i18n::t("辅助模型", "Helper Model").into(),
+            shortcut: "/helper-model".into(),
+            command: PaletteCommand::SlashCommand("/helper-model ".into()),
         },
         PaletteEntry {
             label: "Switch Model".into(),
@@ -576,6 +588,11 @@ fn default_palette_entries_for(
             command: PaletteCommand::OpenSettings,
         },
         PaletteEntry {
+            label: crate::gbx_i18n::t("代理日志", "Proxy Log").into(),
+            shortcut: "/log".into(),
+            command: PaletteCommand::SlashCommand("/log ".into()),
+        },
+        PaletteEntry {
             label: "Keyboard Shortcuts".into(),
             shortcut: if crate::actions::ctrl_dot_unreliable() {
                 "Ctrl+X".into()
@@ -609,7 +626,9 @@ fn default_palette_entries_for(
                     return false;
                 }
             }
-            PaletteCommand::SlashCommand(s) if s.trim() == "/provider" => {
+            PaletteCommand::SlashCommand(s)
+                if matches!(s.trim(), "/provider" | "/helper-model" | "/log") =>
+            {
                 if !xai_grok_shell::gbx_control::is_configured() {
                     return false;
                 }
@@ -706,6 +725,7 @@ impl ActiveModal {
             | ActiveModal::MemoryBrowser { .. }
             | ActiveModal::Settings { .. }
             | ActiveModal::UsageInfo { .. }
+            | ActiveModal::ContextSwitchGuard { .. }
             | ActiveModal::RememberNoteReview { .. } => vec![],
         }
     }
@@ -738,6 +758,9 @@ impl ActiveModal {
             ActiveModal::ResetSettingsConfirm { .. } => "Reset setting?",
             ActiveModal::RememberNoteReview { .. } => "Memory Note",
             ActiveModal::UsageInfo { .. } => "Usage",
+            ActiveModal::ContextSwitchGuard { .. } => {
+                crate::gbx_i18n::t("上下文窗口切换提醒", "Context Window Guard")
+            }
         }
     }
 }

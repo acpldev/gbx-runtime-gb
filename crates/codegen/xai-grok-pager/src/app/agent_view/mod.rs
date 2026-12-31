@@ -905,6 +905,12 @@ pub struct AgentView {
     pub credit_balance: Option<crate::views::credit_bar::CreditBalance>,
     /// Auto top-up rule paired with `credit_balance` for the prompt warning.
     pub auto_topup: Option<crate::views::credit_bar::AutoTopupInfo>,
+    /// Latest live proxy status polled during an active `gbx` turn (retries, failover, cache hit).
+    pub gbx_proxy_status: Option<xai_grok_shell::gbx_control::ProxyStatus>,
+    /// Deferred model/provider switch queued behind "Compact then switch" in the context guard.
+    pub pending_switch_after_compact: Option<crate::views::context_guard::PendingSwitchTarget>,
+    /// True once an image block has been submitted in this session (used by the modality switch guard).
+    pub session_has_images: bool,
     /// Current goal orchestration state. Set by `GoalUpdated` session
     /// notifications, cleared when a new session starts.
     pub goal_state: Option<super::agent::GoalDisplayState>,

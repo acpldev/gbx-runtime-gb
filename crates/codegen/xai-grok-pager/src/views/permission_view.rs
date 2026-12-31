@@ -1522,7 +1522,11 @@ fn build_reject_once_line<'a>(
         (preview, Style::default().fg(theme.text_primary).bg(row_bg))
     } else {
         (
-            "No, reject (type to add feedback)".to_string(),
+            crate::gbx_i18n::t(
+                "拒绝（输入以补充说明）",
+                "No, reject (type to add feedback)",
+            )
+            .to_string(),
             Style::default().fg(theme.gray).bg(row_bg),
         )
     };
@@ -1577,7 +1581,25 @@ fn dynamic_option_label(
             );
         }
     }
-    (option.name.clone(), None)
+    (localize_permission_label(&option.name), None)
+}
+
+fn localize_permission_label(raw: &str) -> String {
+    if !crate::gbx_i18n::is_zh() {
+        return raw.to_string();
+    }
+    match raw.trim() {
+        "Allow" => "允许".to_string(),
+        "Allow once" => "本次允许".to_string(),
+        "Yes, allow once" => "是，本次允许".to_string(),
+        "Allow always" | "Always allow" => "始终允许".to_string(),
+        "Yes, always allow" => "是，始终允许".to_string(),
+        "Deny" | "Reject" => "拒绝".to_string(),
+        "Reject once" | "Deny once" => "本次拒绝".to_string(),
+        "Always reject" | "Reject always" | "Always deny" => "始终拒绝".to_string(),
+        "No, reject (type to add feedback)" => "拒绝（输入以补充说明）".to_string(),
+        _ => raw.to_string(),
+    }
 }
 
 pub(crate) fn allow_scope_label(

@@ -1675,6 +1675,8 @@ pub(crate) async fn run(
     let mut dashboard_poll_at: Option<Instant> = Some(Instant::now());
     const RECAP_POLL_INTERVAL: Duration = Duration::from_secs(20);
     let mut recap_poll_at: Option<Instant> = Some(Instant::now() + RECAP_POLL_INTERVAL);
+    const PROXY_STATUS_POLL_INTERVAL: Duration = Duration::from_secs(1);
+    let mut proxy_status_poll_at: Option<Instant> = None;
     let mut presenter = Presenter::new();
     let mut suspend_retry_after: Option<Instant> = None;
     let mut suspend_wait_reports = SuspendWaitReports::default();
@@ -2088,6 +2090,33 @@ pub(crate) async fn run(
         };
         let recap_poll = async {
             match recap_poll_at {
+                Some(at) => sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        };
+        let active_turn_running_agent = if xai_grok_shell::gbx_control::is_configured() {
+            match app.active_view {
+                ActiveView::Agent(id)
+                    if app.agents.get(&id).is_some_and(|a| {
+                        matches!(a.session.state, crate::app::agent::AgentState::TurnRunning)
+                    }) =>
+                {
+                    Some(id)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if active_turn_running_agent.is_some() {
+            if proxy_status_poll_at.is_none() {
+                proxy_status_poll_at = Some(Instant::now() + PROXY_STATUS_POLL_INTERVAL);
+            }
+        } else {
+            proxy_status_poll_at = None;
+        }
+        let proxy_status_poll = async {
+            match proxy_status_poll_at {
                 Some(at) => sleep_until(at).await,
                 None => std::future::pending().await,
             }
@@ -2542,6 +2571,20 @@ pub(crate) async fn run(
                 }
                 // Always re-arm: a cheap no-op fire while focused / not-yet-eligible.
                 recap_poll_at = Some(Instant::now() + RECAP_POLL_INTERVAL);
+            }
+
+            _ = proxy_status_poll => {
+                proxy_status_poll_at = None;
+                if let Some(id) = active_turn_running_agent {
+                    let effs = vec![Effect::FetchProxyStatus {
+                        agent_id: id,
+                        on_turn_error: false,
+                    }];
+                    if process_effects(effs, &mut tasks, &mut app, &progress_tx) {
+                        break;
+                    }
+                    proxy_status_poll_at = Some(Instant::now() + PROXY_STATUS_POLL_INTERVAL);
+                }
             }
 
             _ = load_barrier_tick => {}

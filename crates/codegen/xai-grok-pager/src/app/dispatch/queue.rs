@@ -521,6 +521,12 @@ pub(super) fn maybe_drain_queue(agent: &mut AgentView, notices: &mut Vec<String>
                         "wire_blocks[0] is not TextContent — displayText annotation skipped"
                     );
                 }
+                if blocks
+                    .iter()
+                    .any(|b| matches!(b, acp::ContentBlock::Image(_)))
+                {
+                    agent.session_has_images = true;
+                }
                 vec![Effect::SendPromptBlocks {
                     agent_id,
                     session_id,
@@ -538,6 +544,12 @@ pub(super) fn maybe_drain_queue(agent: &mut AgentView, notices: &mut Vec<String>
                 );
                 notices.extend(agent.skipped_image_send_notice(&build.skipped_display_numbers));
                 let mut blocks = build.blocks;
+                if blocks
+                    .iter()
+                    .any(|b| matches!(b, acp::ContentBlock::Image(_)))
+                {
+                    agent.session_has_images = true;
+                }
                 if let Some(acp::ContentBlock::Text(tb)) = blocks.first_mut() {
                     let map = tb.meta.get_or_insert_with(acp::Meta::new);
                     xai_prompt_queue::stamp_combined_display_texts(map, &combined_segs);

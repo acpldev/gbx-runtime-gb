@@ -91,7 +91,7 @@ pub(crate) fn picker_title(models: &ModelState, args_query: &str) -> &'static st
     if let Some(cached) = xai_grok_shell::gbx_control::cached_providers() {
         return picker_title_from(&cached, models, args_query);
     }
-    "Pick provider"
+    crate::gbx_i18n::t("选择 Provider", "Pick provider")
 }
 
 fn picker_title_from(
@@ -100,9 +100,11 @@ fn picker_title_from(
     args_query: &str,
 ) -> &'static str {
     match chained_phase(providers, ctx_models, args_query) {
-        Some(ChainedPhase::Effort { .. }) => "Pick reasoning effort",
-        Some(ChainedPhase::Model { .. }) => "Pick model",
-        None => "Pick provider",
+        Some(ChainedPhase::Effort { .. }) => {
+            crate::gbx_i18n::t("选择推理强度", "Pick reasoning effort")
+        }
+        Some(ChainedPhase::Model { .. }) => crate::gbx_i18n::t("选择模型", "Pick model"),
+        None => crate::gbx_i18n::t("选择 Provider", "Pick provider"),
     }
 }
 
@@ -702,6 +704,7 @@ mod tests {
                             default_effort: String::new(),
                             rate_multiplier: None,
                             rate_unit: String::new(),
+                            ..Default::default()
                         },
                         ModelOption {
                             id: "ultimate".to_string(),
@@ -711,6 +714,7 @@ mod tests {
                             default_effort: "high".to_string(),
                             rate_multiplier: Some(2.0),
                             rate_unit: "credits".to_string(),
+                            ..Default::default()
                         },
                         ModelOption {
                             id: "cmodel".to_string(),
@@ -720,6 +724,7 @@ mod tests {
                             default_effort: "high".to_string(),
                             rate_multiplier: Some(0.3),
                             rate_unit: "credits".to_string(),
+                            ..Default::default()
                         },
                     ],
                     effort_level: String::new(),
@@ -745,6 +750,7 @@ mod tests {
                         default_effort: "high".to_string(),
                         rate_multiplier: None,
                         rate_unit: String::new(),
+                        ..Default::default()
                     }],
                     effort_level: String::new(),
                     active: false,
@@ -875,6 +881,7 @@ mod tests {
                     default_effort: String::new(),
                     rate_multiplier: Some(0.6),
                     rate_unit: "credits".into(),
+                    ..Default::default()
                 },
                 ModelOption {
                     id: "free-mini".into(),
@@ -884,6 +891,7 @@ mod tests {
                     default_effort: String::new(),
                     rate_multiplier: Some(0.0),
                     rate_unit: "credits".into(),
+                    ..Default::default()
                 },
                 ModelOption {
                     id: "plain".into(),
@@ -893,6 +901,7 @@ mod tests {
                     default_effort: String::new(),
                     rate_multiplier: None,
                     rate_unit: String::new(),
+                    ..Default::default()
                 },
             ],
             effort_level: String::new(),

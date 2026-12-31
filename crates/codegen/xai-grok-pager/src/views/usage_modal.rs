@@ -46,9 +46,9 @@ impl UsageInfoTab {
 
     pub fn label(self) -> &'static str {
         match self {
-            UsageInfoTab::ContextUsage => "Context usage",
-            UsageInfoTab::UsageLimit => "Usage limit",
-            UsageInfoTab::SessionInfo => "Session info",
+            UsageInfoTab::ContextUsage => crate::gbx_i18n::t("上下文用量", "Context usage"),
+            UsageInfoTab::UsageLimit => crate::gbx_i18n::t("用量限额", "Usage limit"),
+            UsageInfoTab::SessionInfo => crate::gbx_i18n::t("会话信息", "Session info"),
         }
     }
 
@@ -865,7 +865,8 @@ fn gbx_allowance_lines(
     let mut lines: Vec<Line<'static>> = Vec::new();
 
     let mut header = format!(
-        "Provider: {}",
+        "{}: {}",
+        crate::gbx_i18n::t("提供商", "Provider"),
         if gbx.provider.name.is_empty() {
             "gbx"
         } else {
@@ -884,7 +885,7 @@ fn gbx_allowance_lines(
     for q in &gbx.quotas {
         lines.push(Line::default());
         let label = if q.label.is_empty() {
-            "Quota"
+            crate::gbx_i18n::t("配额", "Quota")
         } else {
             &q.label
         };
@@ -906,16 +907,18 @@ fn gbx_allowance_lines(
                 Style::default().fg(theme.text_primary),
             ),
         ]));
+        let left_word = crate::gbx_i18n::t("剩余", "left");
+        let used_word = crate::gbx_i18n::t("已用", "used");
         match (q.used, q.total, q.effective_remaining()) {
             (Some(used), Some(total), Some(rem)) => {
                 let left_text = if q.unit.is_empty() || q.unit.eq_ignore_ascii_case("credits") {
                     format!(
-                        "   {} left",
+                        "   {} {left_word}",
                         xai_grok_shell::gbx_control::format_credit_count(rem)
                     )
                 } else {
                     format!(
-                        "   {} {} left",
+                        "   {} {} {left_word}",
                         xai_grok_shell::gbx_control::format_credit_count(rem),
                         q.unit
                     )
@@ -923,7 +926,7 @@ fn gbx_allowance_lines(
                 lines.push(Line::from(vec![
                     Span::styled(
                         format!(
-                            "{} / {} ({pct_int}% used)",
+                            "{} / {} ({pct_int}% {used_word})",
                             xai_grok_shell::gbx_control::format_credit_count(used),
                             xai_grok_shell::gbx_control::format_credit_count(total),
                         ),
@@ -936,7 +939,7 @@ fn gbx_allowance_lines(
                 lines.push(plain(
                     theme,
                     format!(
-                        "{} / {} ({pct_int}% used)",
+                        "{} / {} ({pct_int}% {used_word})",
                         xai_grok_shell::gbx_control::format_credit_count(used),
                         xai_grok_shell::gbx_control::format_credit_count(total),
                     ),
@@ -945,12 +948,12 @@ fn gbx_allowance_lines(
             (_, _, Some(rem)) => {
                 let left_text = if q.unit.is_empty() || q.unit.eq_ignore_ascii_case("credits") {
                     format!(
-                        "{} left ({pct_int}% used)",
+                        "{} {left_word} ({pct_int}% {used_word})",
                         xai_grok_shell::gbx_control::format_credit_count(rem)
                     )
                 } else {
                     format!(
-                        "{} {} left ({pct_int}% used)",
+                        "{} {} {left_word} ({pct_int}% {used_word})",
                         xai_grok_shell::gbx_control::format_credit_count(rem),
                         q.unit
                     )
@@ -960,7 +963,14 @@ fn gbx_allowance_lines(
             _ => {}
         }
         if !q.reset_at.is_empty() {
-            lines.push(muted_line(theme, format!("Resets: {}", q.reset_at)));
+            lines.push(muted_line(
+                theme,
+                format!(
+                    "{}: {}",
+                    crate::gbx_i18n::t("重置时间", "Resets"),
+                    q.reset_at
+                ),
+            ));
         }
     }
 
@@ -1029,11 +1039,33 @@ fn gbx_allowance_lines(
         }
     }
 
+    if let Some(st) = gbx.proxy_status.as_ref() {
+        let session_pct = st
+            .session_cache_hit_pct
+            .filter(|p| p.is_finite() && *p > 0.0);
+        let last_pct = st.last_cache_hit_pct.filter(|p| p.is_finite() && *p > 0.0);
+        if let Some(pct) = session_pct.or(last_pct) {
+            lines.push(Line::default());
+            lines.push(plain(
+                theme,
+                format!(
+                    "{}: {:.0}%",
+                    crate::gbx_i18n::t("提示词缓存命中率", "Prompt cache hit"),
+                    pct.clamp(0.0, 100.0)
+                ),
+            ));
+        }
+    }
+
     if !gbx.proxy_log_path.is_empty() {
         lines.push(Line::default());
         lines.push(muted_line(
             theme,
-            format!("Proxy log: {}", gbx.proxy_log_path),
+            format!(
+                "{}: {}",
+                crate::gbx_i18n::t("代理日志", "Proxy log"),
+                gbx.proxy_log_path
+            ),
         ));
     }
 
@@ -1703,6 +1735,10 @@ mod tests {
             session: SessionUsage::default(),
             proxy_log_path: String::new(),
             error: String::new(),
+            proxy_status: Some(xai_grok_shell::gbx_control::ProxyStatus {
+                session_cache_hit_pct: Some(84.2),
+                ..Default::default()
+            }),
         };
         let theme = Theme::current();
         let lines = gbx_allowance_lines(&gbx, &theme);
@@ -1718,6 +1754,10 @@ mod tests {
         assert!(
             text.iter().any(|l| l.ends_with("  42%")),
             "missing percent bar in: {text:?}"
+        );
+        assert!(
+            text.iter().any(|l| l == "Prompt cache hit: 84%"),
+            "missing prompt cache hit line in: {text:?}"
         );
     }
 }

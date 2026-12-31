@@ -961,73 +961,39 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
             }]
         }
         Action::NextModel => vec![],
-        Action::SwitchModel(mut choice) => {
+        Action::SwitchModel(choice) => {
             let ActiveView::Agent(id) = app.active_view else {
                 return vec![];
             };
-            let Some(agent) = app.agents.get_mut(&id) else {
-                return vec![];
-            };
-            if choice.context_window_selection.is_some() && agent.session.model_switch_pending {
-                agent
-                    .scrollback
-                    .push_block(crate::scrollback::block::RenderBlock::system(
-                        "Model switch in progress; retry once it completes",
-                    ));
-                return vec![];
-            }
-            let models = &agent.session.models;
-            choice.context_window_selection = choice.context_window_selection.filter(|window| {
-                models.current.as_ref() == Some(&choice.model_id)
-                    || Some(window.get()) != models.window_after_switch_to(&choice.model_id)
-            });
-            let Some(session_id) = agent.session.session_id.clone() else {
-                if choice.context_window_selection.is_some() {
-                    agent
-                        .scrollback
-                        .push_block(
-                            crate::scrollback::block::RenderBlock::system(
-                                "Context window applies once the session starts; run /context-window then",
-                            ),
-                        );
+            if let Some(agent) = app.agents.get_mut(&id)
+                && agent.session.session_id.is_some()
+                && !(choice.context_window_selection.is_some()
+                    && agent.session.model_switch_pending)
+            {
+                let explicit_window = choice.context_window_selection.map(|w| w.get());
+                let caps = crate::views::context_guard::target_caps_from_model_state(
+                    &agent.session.models,
+                    &choice.model_id,
+                    explicit_window,
+                );
+                let context_tokens = agent.context_state.as_ref().map(|c| c.used).unwrap_or(0);
+                let session_has_images = agent.has_session_images();
+                if let Some(warning) = crate::views::context_guard::evaluate_context_switch_guard(
+                    context_tokens,
+                    session_has_images,
+                    &caps,
+                ) {
+                    agent.active_modal =
+                        Some(crate::views::modal::ActiveModal::ContextSwitchGuard {
+                            warning,
+                            target: crate::views::context_guard::PendingSwitchTarget::Model(choice),
+                            selected: 0,
+                            window: crate::views::modal_window::ModalWindowState::new(),
+                        });
+                    return vec![];
                 }
-                let ModelChoice {
-                    model_id, effort, ..
-                } = choice;
-                let prev_model = agent.session.models.current.clone();
-                let prev_effort = agent.session.models.reasoning_effort;
-                agent.session.models.set_current(model_id.clone(), effort);
-                let resolved_effort = agent.session.models.reasoning_effort;
-                let unchanged =
-                    prev_model.as_ref() == Some(&model_id) && prev_effort == resolved_effort;
-                let rollback_prev = agent
-                    .session
-                    .deferred_model_switch
-                    .take()
-                    .and_then(|prior| prior.prev_model_id)
-                    .or(prev_model);
-                agent.session.deferred_model_switch =
-                    Some(crate::app::agent::DeferredModelSwitch {
-                        model_id: model_id.clone(),
-                        effort,
-                        prev_model_id: rollback_prev,
-                    });
-                return if unchanged {
-                    vec![]
-                } else {
-                    vec![Effect::PersistPreferredModel {
-                        model_id,
-                        reasoning_effort: resolved_effort,
-                    }]
-                };
-            };
-            agent.session.model_switch_pending = true;
-            vec![Effect::SwitchModel {
-                agent_id: id,
-                session_id,
-                choice,
-                prev_model_id: None,
-            }]
+            }
+            execute_switch_model_unchecked(app, id, choice)
         }
         Action::AnnouncementsHide => {
             let shown_key = crate::views::announcements::first_session_announcement(
@@ -1108,23 +1074,65 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
             effort,
             persist,
         } => {
-            let (agent_id, session_id) = match app.active_view {
-                ActiveView::Agent(id) => (
-                    Some(id),
-                    app.agents
-                        .get(&id)
-                        .and_then(|a| a.session.session_id.clone()),
-                ),
-                _ => (None, None),
+            if let ActiveView::Agent(id) = app.active_view
+                && let Some(providers) = xai_grok_shell::gbx_control::cached_providers()
+                && let Some(agent) = app.agents.get_mut(&id)
+                && maybe_open_provider_switch_guard(
+                    agent,
+                    &providers,
+                    &name,
+                    model.as_deref(),
+                    effort.as_deref(),
+                    persist,
+                )
+            {
+                return vec![];
+            }
+            execute_switch_provider_unchecked(app, name, model, effort, persist)
+        }
+        Action::ShowHelperModel => {
+            let agent_id = match app.active_view {
+                ActiveView::Agent(id) => Some(id),
+                _ => None,
             };
-            vec![Effect::SwitchProvider {
+            vec![Effect::FetchHelperModel { agent_id }]
+        }
+        Action::SetHelperModel {
+            role,
+            model,
+            clear,
+            persist,
+        } => {
+            let agent_id = match app.active_view {
+                ActiveView::Agent(id) => Some(id),
+                _ => None,
+            };
+            vec![Effect::SetHelperModel {
                 agent_id,
-                session_id,
-                name,
-                model,
-                effort,
-                persist,
+                request: xai_grok_shell::gbx_control::SetHelperModelRequest {
+                    role,
+                    model,
+                    clear,
+                    persist,
+                },
             }]
+        }
+        Action::ShowProxyLog => {
+            let agent_id = match app.active_view {
+                ActiveView::Agent(id) => Some(id),
+                _ => None,
+            };
+            vec![Effect::FetchProxyLog { agent_id }]
+        }
+        Action::SetProxyLogLevel(level) => {
+            let agent_id = match app.active_view {
+                ActiveView::Agent(id) => Some(id),
+                _ => None,
+            };
+            vec![Effect::SetProxyLogLevel { agent_id, level }]
+        }
+        Action::ResolveContextSwitchGuard(choice) => {
+            dispatch_resolve_context_switch_guard(app, choice)
         }
         Action::ShowQueue => dispatch_show_queue(app),
         Action::ShowTasks => dispatch_show_tasks(app),
@@ -1837,5 +1845,219 @@ pub(super) fn dispatch_action_result(
                 vec![]
             }
         },
+    }
+}
+
+pub(super) fn maybe_open_provider_switch_guard(
+    agent: &mut crate::app::agent_view::AgentView,
+    providers: &xai_grok_shell::gbx_control::ProvidersResponse,
+    name: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    persist: bool,
+) -> bool {
+    if agent.session.session_id.is_none() {
+        return false;
+    }
+    let Some(caps) =
+        crate::views::context_guard::target_caps_from_providers(providers, name, model)
+    else {
+        return false;
+    };
+    let context_tokens = agent.context_state.as_ref().map(|c| c.used).unwrap_or(0);
+    let session_has_images = agent.has_session_images();
+    let Some(warning) = crate::views::context_guard::evaluate_context_switch_guard(
+        context_tokens,
+        session_has_images,
+        &caps,
+    ) else {
+        return false;
+    };
+    agent.active_modal = Some(crate::views::modal::ActiveModal::ContextSwitchGuard {
+        warning,
+        target: crate::views::context_guard::PendingSwitchTarget::Provider {
+            name: name.to_string(),
+            model: model.map(str::to_string),
+            effort: effort.map(str::to_string),
+            persist,
+        },
+        selected: 0,
+        window: crate::views::modal_window::ModalWindowState::new(),
+    });
+    true
+}
+
+fn execute_switch_model_unchecked(
+    app: &mut AppView,
+    id: crate::app::agent::AgentId,
+    mut choice: ModelChoice,
+) -> Vec<Effect> {
+    let Some(agent) = app.agents.get_mut(&id) else {
+        return vec![];
+    };
+    if choice.context_window_selection.is_some() && agent.session.model_switch_pending {
+        agent
+            .scrollback
+            .push_block(crate::scrollback::block::RenderBlock::system(
+                "Model switch in progress; retry once it completes",
+            ));
+        return vec![];
+    }
+    let models = &agent.session.models;
+    choice.context_window_selection = choice.context_window_selection.filter(|window| {
+        models.current.as_ref() == Some(&choice.model_id)
+            || Some(window.get()) != models.window_after_switch_to(&choice.model_id)
+    });
+    let Some(session_id) = agent.session.session_id.clone() else {
+        if choice.context_window_selection.is_some() {
+            agent
+                .scrollback
+                .push_block(crate::scrollback::block::RenderBlock::system(
+                    "Context window applies once the session starts; run /context-window then",
+                ));
+        }
+        let ModelChoice {
+            model_id, effort, ..
+        } = choice;
+        let prev_model = agent.session.models.current.clone();
+        let prev_effort = agent.session.models.reasoning_effort;
+        agent.session.models.set_current(model_id.clone(), effort);
+        let resolved_effort = agent.session.models.reasoning_effort;
+        let unchanged = prev_model.as_ref() == Some(&model_id) && prev_effort == resolved_effort;
+        let rollback_prev = agent
+            .session
+            .deferred_model_switch
+            .take()
+            .and_then(|prior| prior.prev_model_id)
+            .or(prev_model);
+        agent.session.deferred_model_switch = Some(crate::app::agent::DeferredModelSwitch {
+            model_id: model_id.clone(),
+            effort,
+            prev_model_id: rollback_prev,
+        });
+        return if unchanged {
+            vec![]
+        } else {
+            vec![Effect::PersistPreferredModel {
+                model_id,
+                reasoning_effort: resolved_effort,
+            }]
+        };
+    };
+    agent.session.model_switch_pending = true;
+    vec![Effect::SwitchModel {
+        agent_id: id,
+        session_id,
+        choice,
+        prev_model_id: None,
+    }]
+}
+
+fn execute_switch_provider_unchecked(
+    app: &mut AppView,
+    name: String,
+    model: Option<String>,
+    effort: Option<String>,
+    persist: bool,
+) -> Vec<Effect> {
+    let (agent_id, session_id) = match app.active_view {
+        ActiveView::Agent(id) => (
+            Some(id),
+            app.agents
+                .get(&id)
+                .and_then(|a| a.session.session_id.clone()),
+        ),
+        _ => (None, None),
+    };
+    vec![Effect::SwitchProvider {
+        agent_id,
+        session_id,
+        name,
+        model,
+        effort,
+        persist,
+    }]
+}
+
+pub(super) fn execute_pending_switch_target(
+    app: &mut AppView,
+    agent_id: crate::app::agent::AgentId,
+    target: crate::views::context_guard::PendingSwitchTarget,
+) -> Vec<Effect> {
+    use crate::views::context_guard::PendingSwitchTarget;
+    match target {
+        PendingSwitchTarget::Model(choice) => execute_switch_model_unchecked(app, agent_id, choice),
+        PendingSwitchTarget::DefaultModel(model_id) => {
+            super::settings::setters::set_default_model_unchecked(app, model_id)
+        }
+        PendingSwitchTarget::Provider {
+            name,
+            model,
+            effort,
+            persist,
+        } => execute_switch_provider_unchecked(app, name, model, effort, persist),
+    }
+}
+
+fn dispatch_resolve_context_switch_guard(
+    app: &mut AppView,
+    choice: crate::views::context_guard::ContextSwitchGuardChoice,
+) -> Vec<Effect> {
+    use crate::views::context_guard::ContextSwitchGuardChoice;
+    use crate::views::modal::ActiveModal;
+
+    let ActiveView::Agent(id) = app.active_view else {
+        return vec![];
+    };
+    let target = {
+        let Some(agent) = app.agents.get_mut(&id) else {
+            return vec![];
+        };
+        match agent.active_modal.take() {
+            Some(ActiveModal::ContextSwitchGuard { target, .. }) => target,
+            other => {
+                agent.active_modal = other;
+                return vec![];
+            }
+        }
+    };
+
+    match choice {
+        ContextSwitchGuardChoice::Cancel => vec![],
+        ContextSwitchGuardChoice::SwitchAnyway => execute_pending_switch_target(app, id, target),
+        ContextSwitchGuardChoice::CompactThenSwitch => {
+            let Some(agent) = app.agents.get_mut(&id) else {
+                return vec![];
+            };
+            let Some(session_id) = agent.session.session_id.clone() else {
+                return execute_pending_switch_target(app, id, target);
+            };
+            if !agent.session.state.is_idle() {
+                agent
+                    .scrollback
+                    .push_block(crate::scrollback::block::RenderBlock::system(
+                        crate::gbx_i18n::t(
+                            "当前仍有回复在进行中，请等待完成后再压缩并切换。",
+                            "A turn is currently in progress — wait for it to finish before compacting and switching.",
+                        ),
+                    ));
+                return vec![];
+            }
+            agent.pending_switch_after_compact = Some(target);
+            agent
+                .session
+                .start_command(crate::app::agent::AgentCommand::Compact);
+            agent.running_wake_turn = None;
+            agent.turn_started_at = Some(std::time::Instant::now());
+            agent
+                .scrollback
+                .push_block(crate::scrollback::block::RenderBlock::session_event(
+                    crate::scrollback::blocks::SessionEvent::CompactStarted,
+                ));
+            vec![Effect::Compact {
+                agent_id: id,
+                session_id,
+            }]
+        }
     }
 }

@@ -629,6 +629,60 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
             vec![]
         }
         TaskResult::ProvidersPrefetched => vec![],
+        TaskResult::HelperModelLoaded { agent_id, result } => {
+            let msg = match result {
+                Ok(resp) => {
+                    crate::slash::commands::helper_model::format_helper_model_response(&resp)
+                }
+                Err(err) => format!(
+                    "{}: {err}",
+                    crate::gbx_i18n::t("辅助模型操作失败", "Helper model request failed")
+                ),
+            };
+            if let Some(agent) = agent_id.and_then(|id| app.agents.get_mut(&id)) {
+                agent.scrollback.push_block(RenderBlock::system(msg));
+            } else if let Some(d) = app.dashboard.as_mut() {
+                d.error_toast = Some(msg);
+            }
+            vec![]
+        }
+        TaskResult::ProxyLogUpdated { agent_id, result } => {
+            let msg = match result {
+                Ok(resp) => crate::slash::commands::log::format_log_state_response(&resp),
+                Err(err) => format!(
+                    "{}: {err}",
+                    crate::gbx_i18n::t("代理日志操作失败", "Proxy log request failed")
+                ),
+            };
+            if let Some(agent) = agent_id.and_then(|id| app.agents.get_mut(&id)) {
+                agent.scrollback.push_block(RenderBlock::system(msg));
+            } else if let Some(d) = app.dashboard.as_mut() {
+                d.error_toast = Some(msg);
+            }
+            vec![]
+        }
+        TaskResult::ProxyStatusFetched {
+            agent_id,
+            on_turn_error,
+            result,
+        } => {
+            if let Ok(resp) = result
+                && let Some(agent) = app.agents.get_mut(&agent_id)
+            {
+                agent.gbx_proxy_status = Some(resp.status.clone());
+                if let Some(gbx) = agent
+                    .credit_balance
+                    .as_mut()
+                    .and_then(|b| b.gbx_usage.as_mut())
+                {
+                    gbx.proxy_status = Some(resp.status.clone());
+                }
+                if on_turn_error && let Some(recovery) = format_proxy_error_recovery(&resp) {
+                    agent.scrollback.push_block(RenderBlock::system(recovery));
+                }
+            }
+            vec![]
+        }
         TaskResult::ProviderSwitched {
             agent_id,
             session_id,
@@ -2415,5 +2469,114 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
         TaskResult::FeatureOverridePersisted { feature, result } => {
             settings::handle_feature_override_persisted(app, feature, result)
         }
+    }
+}
+
+/// Format an actionable recovery prompt when a turn fails with 429/quota/401 under `gbx`.
+pub(crate) fn format_proxy_error_recovery(
+    resp: &xai_grok_shell::gbx_control::ProxyStatusResponse,
+) -> Option<String> {
+    format_proxy_error_recovery_for(resp, crate::gbx_i18n::is_zh())
+}
+
+pub(crate) fn format_proxy_error_recovery_for(
+    resp: &xai_grok_shell::gbx_control::ProxyStatusResponse,
+    zh: bool,
+) -> Option<String> {
+    let kind = resp.status.last_error_kind.trim().to_ascii_lowercase();
+    let headline = match kind.as_str() {
+        "rate_limit" => crate::gbx_i18n::t_for(
+            zh,
+            "触发上游限流 (HTTP 429) — 当前会话已保留，可直接切换其他 Provider 继续对话。",
+            "Rate limit reached (HTTP 429) — your session is preserved; switch providers to continue.",
+        ),
+        "quota_exceeded" => crate::gbx_i18n::t_for(
+            zh,
+            "当前 Provider 额度已用尽 — 当前会话已保留，可直接切换其他 Provider 继续对话。",
+            "Provider quota exhausted — your session is preserved; switch providers to continue.",
+        ),
+        "auth_expired" => crate::gbx_i18n::t_for(
+            zh,
+            "当前 Provider 认证已过期 (HTTP 401) — 请运行 `gbx oauth` 重新登录，或切换其他 Provider 继续当前会话。",
+            "Provider authentication expired (HTTP 401) — run `gbx oauth` to re-authenticate, or switch providers to keep your session.",
+        ),
+        _ => return None,
+    };
+
+    let mut lines = vec![headline.to_string()];
+    let detail = resp.status.message.trim();
+    if !detail.is_empty() {
+        lines.push(detail.to_string());
+    }
+    if let Some(first) = resp.suggested_providers.first() {
+        let list = resp.suggested_providers.join(", ");
+        if zh {
+            lines.push(format!("推荐可切换 Provider: {list}"));
+            lines.push(format!(
+                "输入 `/provider {first}`（或运行 `/provider` 选择）即可无缝切换。"
+            ));
+        } else {
+            lines.push(format!("Suggested providers: {list}"));
+            lines.push(format!(
+                "Run `/provider {first}` (or `/provider`) to switch without losing this session."
+            ));
+        }
+    } else {
+        lines.push(
+            crate::gbx_i18n::t_for(
+                zh,
+                "输入 `/provider` 切换其他已配置的 Provider。",
+                "Run `/provider` to switch to another configured provider.",
+            )
+            .to_string(),
+        );
+    }
+    Some(lines.join("\n"))
+}
+
+#[cfg(test)]
+mod gbx_recovery_tests {
+    use super::*;
+    use xai_grok_shell::gbx_control::{ProxyStatus, ProxyStatusResponse};
+
+    fn sample_status(kind: &str, msg: &str, suggested: Vec<&str>) -> ProxyStatusResponse {
+        ProxyStatusResponse {
+            provider: "qoder".into(),
+            status: ProxyStatus {
+                state: "error".into(),
+                last_error_kind: kind.into(),
+                message: msg.into(),
+                ..Default::default()
+            },
+            suggested_providers: suggested.into_iter().map(str::to_string).collect(),
+        }
+    }
+
+    #[test]
+    fn recovery_prompt_formats_rate_limit_quota_and_auth_in_en_and_zh() {
+        let rl = sample_status("rate_limit", "429 Too Many Requests", vec!["kiro", "relay"]);
+        let en = format_proxy_error_recovery_for(&rl, false).unwrap();
+        assert!(en.contains("HTTP 429"));
+        assert!(en.contains("Suggested providers: kiro, relay"));
+        assert!(en.contains("/provider kiro"));
+
+        let zh = format_proxy_error_recovery_for(&rl, true).unwrap();
+        assert!(zh.contains("限流"));
+        assert!(zh.contains("kiro, relay"));
+        assert!(zh.contains("/provider kiro"));
+
+        let quota = sample_status("quota_exceeded", "", vec!["relay"]);
+        let q_en = format_proxy_error_recovery_for(&quota, false).unwrap();
+        assert!(q_en.contains("quota exhausted"));
+        assert!(q_en.contains("/provider relay"));
+
+        let auth = sample_status("auth_expired", "token expired", vec![]);
+        let a_en = format_proxy_error_recovery_for(&auth, false).unwrap();
+        assert!(a_en.contains("HTTP 401"));
+        assert!(a_en.contains("gbx oauth"));
+        assert!(a_en.contains("Run `/provider`"));
+
+        let none = sample_status("", "", vec!["kiro"]);
+        assert!(format_proxy_error_recovery_for(&none, false).is_none());
     }
 }

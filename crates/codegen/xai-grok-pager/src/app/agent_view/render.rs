@@ -2056,7 +2056,11 @@ impl AgentView {
                     .is_some_and(|g| g.verifying_completion);
                 let held_queue = if dock_on { 0 } else { self.held_queue_count() };
                 let held_queue_top_sendable = !dock_on && self.held_queue_top_sendable();
-                let turn_output = turn_status::render_turn_status(
+                let proxy_status_label = self
+                    .gbx_proxy_status
+                    .as_ref()
+                    .and_then(turn_status::format_proxy_spinner_label);
+                let turn_output = turn_status::render_turn_status_with_proxy_label(
                     buf,
                     turn_area,
                     turn_status::TurnStatusArgs {
@@ -2083,6 +2087,7 @@ impl AgentView {
                         held_queue,
                         held_queue_top_sendable,
                     },
+                    proxy_status_label.as_deref(),
                 );
                 self.hit_cancel_button
                     .set_unless_dropdown(turn_output.cancel_button, dropdown_open);

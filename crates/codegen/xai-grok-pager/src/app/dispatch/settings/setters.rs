@@ -1721,7 +1721,44 @@ fn save_default_model_toast(value: &str) -> String {
 /// Outer dispatcher for `Action::SetDefaultModel`. Switches and persists and toasts.
 /// `PersistSetting` is emitted first for consistent rollback; `SwitchModel` second.
 /// Idempotent: when the same model is already active, this is a no-op.
+/// Guards active sessions when the target model's context window or image modality would be exceeded.
 pub(in crate::app::dispatch) fn set_default_model(
+    app: &mut AppView,
+    new_id: acp::ModelId,
+) -> Vec<Effect> {
+    if let ActiveView::Agent(aid) = app.active_view
+        && let Some(agent) = app.agents.get_mut(&aid)
+        && agent.session.session_id.is_some()
+        && agent.session.models.available.contains_key(&new_id)
+        && agent.session.models.current.as_ref() != Some(&new_id)
+    {
+        let context_tokens = agent.context_state.as_ref().map(|c| c.used).unwrap_or(0);
+        let session_has_images = agent.has_session_images();
+        let caps = crate::views::context_guard::target_caps_from_model_state(
+            &agent.session.models,
+            &new_id,
+            None,
+        );
+        if let Some(warning) = crate::views::context_guard::evaluate_context_switch_guard(
+            context_tokens,
+            session_has_images,
+            &caps,
+        ) {
+            agent.active_modal = Some(crate::views::modal::ActiveModal::ContextSwitchGuard {
+                warning,
+                target: crate::views::context_guard::PendingSwitchTarget::DefaultModel(new_id),
+                selected: 0,
+                window: crate::views::modal_window::ModalWindowState::new(),
+            });
+            return vec![];
+        }
+    }
+    set_default_model_unchecked(app, new_id)
+}
+
+/// Unguarded implementation of `Action::SetDefaultModel`, called directly when the
+/// context/modality guard passes or after the user confirms / compacts.
+pub(in crate::app::dispatch) fn set_default_model_unchecked(
     app: &mut AppView,
     new_id: acp::ModelId,
 ) -> Vec<Effect> {

@@ -5109,6 +5109,43 @@ pub(crate) fn execute(
                 TaskResult::ProvidersPrefetched
             });
         }
+        Effect::FetchHelperModel { agent_id } => {
+            tasks.spawn(async move {
+                let result = xai_grok_shell::gbx_control::fetch_helper_model().await;
+                TaskResult::HelperModelLoaded { agent_id, result }
+            });
+        }
+        Effect::SetHelperModel { agent_id, request } => {
+            tasks.spawn(async move {
+                let result = xai_grok_shell::gbx_control::set_helper_model(&request).await;
+                TaskResult::HelperModelLoaded { agent_id, result }
+            });
+        }
+        Effect::FetchProxyStatus {
+            agent_id,
+            on_turn_error,
+        } => {
+            tasks.spawn(async move {
+                let result = xai_grok_shell::gbx_control::fetch_status().await;
+                TaskResult::ProxyStatusFetched {
+                    agent_id,
+                    on_turn_error,
+                    result,
+                }
+            });
+        }
+        Effect::FetchProxyLog { agent_id } => {
+            tasks.spawn(async move {
+                let result = xai_grok_shell::gbx_control::fetch_log_state().await;
+                TaskResult::ProxyLogUpdated { agent_id, result }
+            });
+        }
+        Effect::SetProxyLogLevel { agent_id, level } => {
+            tasks.spawn(async move {
+                let result = xai_grok_shell::gbx_control::set_log_level(&level).await;
+                TaskResult::ProxyLogUpdated { agent_id, result }
+            });
+        }
         Effect::SwitchProvider {
             agent_id,
             session_id,
@@ -5505,21 +5542,32 @@ fn append_gbx_session_info_fields(
             gbx.provider.name.clone()
         };
         fields.push(SessionInfoField {
-            label: "Provider",
+            label: crate::gbx_i18n::t("提供商", "Provider"),
             value,
             compact: true,
         });
     }
     if !gbx.provider.plan.is_empty() {
         fields.push(SessionInfoField {
-            label: "Plan",
+            label: crate::gbx_i18n::t("套餐", "Plan"),
             value: gbx.provider.plan.clone(),
+            compact: true,
+        });
+    }
+    if let Some(pct) = gbx.proxy_status.as_ref().and_then(|st| {
+        st.session_cache_hit_pct
+            .filter(|p| p.is_finite() && *p > 0.0)
+            .or_else(|| st.last_cache_hit_pct.filter(|p| p.is_finite() && *p > 0.0))
+    }) {
+        fields.push(SessionInfoField {
+            label: crate::gbx_i18n::t("缓存命中", "Cache Hit"),
+            value: format!("{:.0}%", pct.clamp(0.0, 100.0)),
             compact: true,
         });
     }
     if !gbx.proxy_log_path.is_empty() {
         fields.push(SessionInfoField {
-            label: "GBX Proxy Log",
+            label: crate::gbx_i18n::t("GBX 代理日志", "GBX Proxy Log"),
             value: gbx.proxy_log_path.clone(),
             compact: false,
         });

@@ -687,6 +687,21 @@ pub enum Action {
         effort: Option<String>,
         persist: bool,
     },
+    /// `/helper-model [show]`: inspect active provider helper model role bindings.
+    ShowHelperModel,
+    /// `/helper-model [<role>] <model|clear> [--save]`: set or clear helper model binding.
+    SetHelperModel {
+        role: String,
+        model: String,
+        clear: bool,
+        persist: bool,
+    },
+    /// `/log [path]`: show current proxy log level and path.
+    ShowProxyLog,
+    /// `/log <on|off|info|debug>`: toggle proxy session log level dynamically.
+    SetProxyLogLevel(String),
+    /// User choice in the context-window / modality switch guard modal.
+    ResolveContextSwitchGuard(crate::views::context_guard::ContextSwitchGuardChoice),
     /// Commit a read-only list of the queued prompts as a system block (`/queue`).
     /// This is what minimal mode uses in place of the `QueuePane`.
     ShowQueue,
@@ -2234,6 +2249,25 @@ pub enum Effect {
         effort: Option<String>,
         persist: bool,
     },
+    /// Fetch per-role helper model configuration from `gbx` (`GET /gbx/v1/helper-model`).
+    FetchHelperModel { agent_id: Option<AgentId> },
+    /// Set or clear a helper model role binding in `gbx` (`POST /gbx/v1/helper-model`).
+    SetHelperModel {
+        agent_id: Option<AgentId>,
+        request: xai_grok_shell::gbx_control::SetHelperModelRequest,
+    },
+    /// Poll live proxy retry/failover/cache/error status (`GET /gbx/v1/status`).
+    FetchProxyStatus {
+        agent_id: AgentId,
+        on_turn_error: bool,
+    },
+    /// Fetch current proxy log level & file path (`GET /gbx/v1/log`).
+    FetchProxyLog { agent_id: Option<AgentId> },
+    /// Dynamically update proxy session log level (`POST /gbx/v1/log`).
+    SetProxyLogLevel {
+        agent_id: Option<AgentId>,
+        level: String,
+    },
     /// Re-fetch remote settings to check subscription gate.
     RefreshGate,
     /// Spawn a debounce sleep task for shell suggestions.
@@ -3211,6 +3245,22 @@ pub enum TaskResult {
             ),
             String,
         >,
+    },
+    /// Helper model bindings fetched or updated via `/gbx/v1/helper-model`.
+    HelperModelLoaded {
+        agent_id: Option<AgentId>,
+        result: Result<xai_grok_shell::gbx_control::HelperModelResponse, String>,
+    },
+    /// Live proxy status fetched via `GET /gbx/v1/status`.
+    ProxyStatusFetched {
+        agent_id: AgentId,
+        on_turn_error: bool,
+        result: Result<xai_grok_shell::gbx_control::ProxyStatusResponse, String>,
+    },
+    /// Proxy session log level fetched or updated via `/gbx/v1/log`.
+    ProxyLogUpdated {
+        agent_id: Option<AgentId>,
+        result: Result<xai_grok_shell::gbx_control::LogStateResponse, String>,
     },
     GateRefreshed {
         settings: Option<xai_grok_shell::util::config::RemoteSettings>,

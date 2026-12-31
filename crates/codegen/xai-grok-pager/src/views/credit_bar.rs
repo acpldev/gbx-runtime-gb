@@ -313,8 +313,9 @@ pub fn credit_bar_line_for_session(
                 && let Some(rem) = primary.effective_remaining()
             {
                 format!(
-                    "{name}: {} left ({pct:.0}%)",
-                    xai_grok_shell::gbx_control::format_credit_count(rem)
+                    "{name}: {} {} ({pct:.0}%)",
+                    xai_grok_shell::gbx_control::format_credit_count(rem),
+                    crate::gbx_i18n::t("剩余", "left"),
                 )
             } else {
                 format!("{name}: {pct:.0}%")
@@ -349,7 +350,14 @@ pub fn credit_bar_line_for_session(
             (format!("provider: {name}"), theme.text_secondary)
         };
         let style = Style::default().fg(color).bg(theme.bg_base);
-        return Some(Line::from(Span::styled(text, style)));
+        let mut spans = vec![Span::styled(text, style)];
+        if let Some(cache_pill) = format_cache_hit_pill(gbx.proxy_status.as_ref()) {
+            spans.push(Span::styled(
+                format!(" · {cache_pill}"),
+                Style::default().fg(theme.text_secondary).bg(theme.bg_base),
+            ));
+        }
+        return Some(Line::from(spans));
     }
     let pct = balance.usage_pct;
     let color = if pct >= 100.0 {
@@ -364,6 +372,29 @@ pub fn credit_bar_line_for_session(
 
     let style = Style::default().fg(color).bg(theme.bg_base);
     Some(Line::from(Span::styled(text, style)))
+}
+
+/// Format the compact prompt-cache hit pill (`cache 86%` / `缓存 86%`) when > 0%.
+pub fn format_cache_hit_pill(
+    status: Option<&xai_grok_shell::gbx_control::ProxyStatus>,
+) -> Option<String> {
+    format_cache_hit_pill_for(status, crate::gbx_i18n::is_zh())
+}
+
+pub fn format_cache_hit_pill_for(
+    status: Option<&xai_grok_shell::gbx_control::ProxyStatus>,
+    zh: bool,
+) -> Option<String> {
+    let st = status?;
+    let pct = st
+        .session_cache_hit_pct
+        .filter(|p| p.is_finite() && *p > 0.0)
+        .or_else(|| st.last_cache_hit_pct.filter(|p| p.is_finite() && *p > 0.0))?;
+    Some(format!(
+        "{} {:.0}%",
+        crate::gbx_i18n::t_for(zh, "缓存", "cache"),
+        pct.clamp(0.0, 100.0)
+    ))
 }
 
 #[cfg(test)]
@@ -944,6 +975,7 @@ mod tests {
             session: SessionUsage::default(),
             proxy_log_path: "/tmp/proxy.log".into(),
             error: String::new(),
+            proxy_status: None,
         };
         let b = credit_balance_from_gbx_usage(resp);
         assert_eq!(b.usage_pct, 42.0);
@@ -986,6 +1018,7 @@ mod tests {
             session: SessionUsage::default(),
             proxy_log_path: String::new(),
             error: String::new(),
+            proxy_status: None,
         };
         let b = credit_balance_from_gbx_usage(resp);
         let theme = Theme::default();
@@ -996,5 +1029,60 @@ mod tests {
             line.spans.first().and_then(|s| s.style.fg),
             Some(theme.accent_success)
         );
+    }
+
+    #[test]
+    fn gbx_cache_hit_pill_renders_when_positive_in_en_and_zh() {
+        use xai_grok_shell::gbx_control::{
+            ProxyStatus, QuotaWindow, SessionUsage, UsageProviderInfo, UsageResponse,
+        };
+        let st = ProxyStatus {
+            session_cache_hit_pct: Some(86.4),
+            last_cache_hit_pct: Some(91.0),
+            ..Default::default()
+        };
+        assert_eq!(
+            format_cache_hit_pill_for(Some(&st), false).as_deref(),
+            Some("cache 86%")
+        );
+        assert_eq!(
+            format_cache_hit_pill_for(Some(&st), true).as_deref(),
+            Some("缓存 86%")
+        );
+        let zero = ProxyStatus {
+            session_cache_hit_pct: Some(0.0),
+            last_cache_hit_pct: Some(0.0),
+            ..Default::default()
+        };
+        assert!(format_cache_hit_pill_for(Some(&zero), false).is_none());
+
+        let resp = UsageResponse {
+            provider: UsageProviderInfo {
+                name: "qoder".into(),
+                kind: "oauth".into(),
+                protocol: "Qoder".into(),
+                plan: "Team Plan".into(),
+                default_model: "auto".into(),
+            },
+            quotas: vec![QuotaWindow {
+                label: "Team Plan".into(),
+                used_pct: 1.0,
+                reset_at: "May 1, 00:00".into(),
+                used: Some(3.0),
+                total: Some(3000.0),
+                remaining: Some(2997.0),
+                unit: "credits".into(),
+            }],
+            credits: None,
+            session: SessionUsage::default(),
+            proxy_log_path: String::new(),
+            error: String::new(),
+            proxy_status: Some(st),
+        };
+        let b = credit_balance_from_gbx_usage(resp);
+        let theme = Theme::default();
+        let line = credit_bar_line(&b, false, &theme);
+        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text, "qoder: 2,997 left (1%) · cache 86%");
     }
 }

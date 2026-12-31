@@ -23,6 +23,7 @@ pub mod docs;
 pub mod doctor_cmd;
 pub mod export_cmd;
 pub(crate) mod fs_size;
+pub mod gbx_i18n;
 pub mod git_info;
 pub mod headless;
 pub mod hyperlink_route;

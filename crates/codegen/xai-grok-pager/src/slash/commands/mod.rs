@@ -26,12 +26,14 @@ pub mod find;
 pub mod fork;
 pub mod gboom;
 pub mod help;
+pub mod helper_model;
 pub mod history;
 pub mod home;
 pub mod imagine;
 pub mod imagine_video;
 pub mod import_claude;
 pub mod jump;
+pub mod log;
 pub mod login;
 pub mod logout;
 pub mod loop_cmd;
@@ -90,6 +92,8 @@ pub fn builtin_commands() -> Vec<Arc<dyn SlashCommand>> {
         Arc::new(context_window::ContextWindowCommand),
         Arc::new(model::ModelCommand),
         Arc::new(provider::ProviderCommand),
+        Arc::new(helper_model::HelperModelCommand),
+        Arc::new(log::LogCommand),
         Arc::new(context::ContextCommand),
         Arc::new(compact::CompactCommand),
         Arc::new(fork::ForkCommand),

@@ -205,6 +205,9 @@ impl AgentView {
             workspace_mode_cli_locked: false,
             credit_balance: None,
             auto_topup: None,
+            gbx_proxy_status: None,
+            pending_switch_after_compact: None,
+            session_has_images: false,
             goal_state: None,
             workflow_blocks: std::collections::HashMap::new(),
             workflow_runs: Vec::new(),
@@ -1261,6 +1264,12 @@ impl AgentView {
         {
             self.apply_context_used(used, window);
         }
+    }
+    /// True if any image has been sent in this session or is attached to the pending composer / interjection.
+    pub(crate) fn has_session_images(&self) -> bool {
+        self.session_has_images
+            || !self.prompt.images.is_empty()
+            || !self.interjection_retry_images.is_empty()
     }
     /// Apply Build coding-credit balance only for non-chat agents.
     /// Gateway/chat-kind sessions keep credits unset so bars/warnings stay off.

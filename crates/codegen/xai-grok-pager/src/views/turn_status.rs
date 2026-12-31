@@ -166,6 +166,57 @@ pub struct TurnStatusArgs<'a> {
     pub held_queue: usize,
     pub held_queue_top_sendable: bool,
 }
+
+/// Format a live spinner status label for an active `gbx` proxy retry or account switch.
+/// Returns `None` when the proxy is idle/active/healthy so normal turn activity stays untouched.
+pub fn format_proxy_spinner_label(
+    status: &xai_grok_shell::gbx_control::ProxyStatus,
+) -> Option<String> {
+    format_proxy_spinner_label_for(status, crate::gbx_i18n::is_zh())
+}
+
+pub fn format_proxy_spinner_label_for(
+    status: &xai_grok_shell::gbx_control::ProxyStatus,
+    zh: bool,
+) -> Option<String> {
+    let state = status.state.trim().to_ascii_lowercase();
+    if !matches!(state.as_str(), "retrying" | "switching_account") {
+        return None;
+    }
+    let raw_msg = status.message.trim();
+    if !raw_msg.is_empty() {
+        return Some(raw_msg.to_string());
+    }
+    if state == "switching_account" {
+        return Some(crate::gbx_i18n::t_for(zh, "正在切换账号…", "Switching account…").to_string());
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if status.attempt > 0 && status.max_attempts > 0 {
+        parts.push(format!("{}/{}", status.attempt, status.max_attempts));
+    } else if status.attempt > 0 {
+        parts.push(format!("#{}", status.attempt));
+    }
+    let mut detail: Vec<String> = Vec::new();
+    if status.status_code > 0 {
+        detail.push(format!("HTTP {}", status.status_code));
+    }
+    if status.retry_after_sec > 0 {
+        detail.push(format!("{}s", status.retry_after_sec));
+    }
+    let prefix = crate::gbx_i18n::t_for(zh, "正在重试", "Retrying");
+    let mut out = String::from(prefix);
+    if !parts.is_empty() {
+        out.push(' ');
+        out.push_str(&parts.join(" "));
+    }
+    if !detail.is_empty() {
+        out.push_str(" (");
+        out.push_str(&detail.join(", "));
+        out.push(')');
+    }
+    out.push('…');
+    Some(out)
+}
 /// Render the turn status line into the given area.
 ///
 /// The caller is responsible for only allocating a 1-row area when `should_show()` returns true (and 0 rows when false).
@@ -173,6 +224,16 @@ pub fn render_turn_status(
     buf: &mut Buffer,
     area: Rect,
     args: TurnStatusArgs<'_>,
+) -> TurnStatusOutput {
+    render_turn_status_with_proxy_label(buf, area, args, None)
+}
+
+/// Like [`render_turn_status`], with an optional live `gbx` proxy retry/failover override label.
+pub fn render_turn_status_with_proxy_label(
+    buf: &mut Buffer,
+    area: Rect,
+    args: TurnStatusArgs<'_>,
+    proxy_status_label: Option<&str>,
 ) -> TurnStatusOutput {
     let TurnStatusArgs {
         state,
@@ -271,8 +332,14 @@ pub fn render_turn_status(
                 | AgentState::TurnCancelling
                 | AgentState::CommandCancelling { .. }
         );
-    let (activity_style, label, is_tool) =
-        compute_activity(&theme, state, activity, is_bash_turn, goal_verifying);
+    let (activity_style, label, is_tool) = compute_activity_with_proxy(
+        &theme,
+        state,
+        activity,
+        is_bash_turn,
+        goal_verifying,
+        proxy_status_label,
+    );
     if matches!(state, AgentState::Idle) {
         return TurnStatusOutput::default();
     }
@@ -479,6 +546,26 @@ pub fn render_turn_status(
         watching_cue: None,
     }
 }
+fn compute_activity_with_proxy(
+    theme: &Theme,
+    state: &AgentState,
+    activity: &Option<TurnActivity>,
+    is_bash_turn: bool,
+    goal_verifying: bool,
+    proxy_status_label: Option<&str>,
+) -> (Style, String, bool) {
+    if matches!(state, AgentState::TurnRunning)
+        && let Some(proxy_label) = proxy_status_label.filter(|s| !s.trim().is_empty())
+    {
+        return (
+            Style::default().fg(theme.warning),
+            proxy_label.to_string(),
+            false,
+        );
+    }
+    compute_activity(theme, state, activity, is_bash_turn, goal_verifying)
+}
+
 /// Compute activity style, label, and whether it's a tool.
 fn compute_activity(
     theme: &Theme,
@@ -1418,5 +1505,70 @@ mod tests {
     #[test]
     fn user_waiting_pulse_speed_is_stable() {
         assert_eq!(USER_WAITING_PULSE_SPEED, 0.08);
+    }
+    #[test]
+    fn gbx_proxy_spinner_formats_retrying_and_switching_account() {
+        use xai_grok_shell::gbx_control::ProxyStatus;
+
+        let idle = ProxyStatus {
+            state: "idle".into(),
+            ..Default::default()
+        };
+        assert!(format_proxy_spinner_label_for(&idle, false).is_none());
+
+        let retrying = ProxyStatus {
+            state: "retrying".into(),
+            attempt: 2,
+            max_attempts: 3,
+            retry_after_sec: 4,
+            status_code: 429,
+            ..Default::default()
+        };
+        assert_eq!(
+            format_proxy_spinner_label_for(&retrying, false).as_deref(),
+            Some("Retrying 2/3 (HTTP 429, 4s)…")
+        );
+        assert_eq!(
+            format_proxy_spinner_label_for(&retrying, true).as_deref(),
+            Some("正在重试 2/3 (HTTP 429, 4s)…")
+        );
+
+        let custom = ProxyStatus {
+            state: "switching_account".into(),
+            message: "429 on acc-1 — switching to acc-2…".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            format_proxy_spinner_label_for(&custom, false).as_deref(),
+            Some("429 on acc-1 — switching to acc-2…")
+        );
+
+        let switching = ProxyStatus {
+            state: "switching_account".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            format_proxy_spinner_label_for(&switching, false).as_deref(),
+            Some("Switching account…")
+        );
+        assert_eq!(
+            format_proxy_spinner_label_for(&switching, true).as_deref(),
+            Some("正在切换账号…")
+        );
+
+        let area = Rect::new(0, 0, 80, 1);
+        let mut buf = Buffer::empty(area);
+        let _ = render_turn_status_with_proxy_label(
+            &mut buf,
+            area,
+            TurnStatusArgs {
+                state: &AgentState::TurnRunning,
+                activity: &Some(TurnActivity::Thinking),
+                ..idle_args(Watchers::default())
+            },
+            Some("Retrying 2/3 (HTTP 429)…"),
+        );
+        let text = buffer_text(&buf, area);
+        assert!(text.contains("Retrying 2/3 (HTTP 429)…"), "got: {text:?}");
     }
 }

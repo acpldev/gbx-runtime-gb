@@ -1926,6 +1926,23 @@ pub(super) fn handle_prompt_response(
             });
         }
 
+        if result.is_ok() {
+            if let Some(st) = agent.gbx_proxy_status.as_mut()
+                && matches!(
+                    st.state.trim().to_ascii_lowercase().as_str(),
+                    "retrying" | "switching_account"
+                )
+            {
+                st.state = "idle".to_string();
+                st.message.clear();
+            }
+        } else if xai_grok_shell::gbx_control::is_configured() {
+            effects.push(Effect::FetchProxyStatus {
+                agent_id,
+                on_turn_error: true,
+            });
+        }
+
         effects.push(Effect::FetchBilling {
             agent_id,
             silent: true,
@@ -2046,12 +2063,22 @@ pub(super) fn handle_compact_complete(
         agent.activity_started_at = None;
         agent.last_activity = None;
 
+        let pending_switch = agent.pending_switch_after_compact.take();
         if app.reconnect_pending {
             return vec![];
         }
         let drain = maybe_drain_queue(agent, &mut app.pending_image_notices);
         note_peek_page_flip(app, agent_id, drain.page_flip_entry);
-        return drain.effects;
+        let mut effects = Vec::new();
+        if result.is_ok()
+            && let Some(target) = pending_switch
+        {
+            effects.extend(super::router::execute_pending_switch_target(
+                app, agent_id, target,
+            ));
+        }
+        effects.extend(drain.effects);
+        return effects;
     }
     vec![]
 }

@@ -14,7 +14,6 @@ pub struct TranscriptCommand;
 impl SlashCommand for TranscriptCommand {
     slash_meta! {
         name: "transcript",
-        aliases: ["log"],
         description: "View the conversation transcript in your pager ($PAGER)",
         usage: "/transcript",
         session_scoped: true,

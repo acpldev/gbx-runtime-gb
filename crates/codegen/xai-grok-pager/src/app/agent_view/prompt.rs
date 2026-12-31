@@ -1154,11 +1154,11 @@ mod slash_menu_enter_tests {
 
     #[test]
     fn enter_sends_highlighted_command_not_typed_prefix() {
-        let mut agent = agent_with_slash("/log");
-        select_display(&mut agent, "/login");
+        let mut agent = agent_with_slash("/h");
+        select_display(&mut agent, "/help");
         let outcome = agent.handle_prompt_key_for_test(&enter());
         assert!(
-            matches!(outcome, InputOutcome::Action(Action::SendPrompt(ref text)) if text == "/login"),
+            matches!(outcome, InputOutcome::Action(Action::SendPrompt(ref text)) if text == "/help"),
             "got {outcome:?}; prompt={:?}",
             agent.prompt.text()
         );
@@ -1166,19 +1166,19 @@ mod slash_menu_enter_tests {
 
     #[test]
     fn enter_keeps_typed_alias_when_that_command_is_highlighted() {
-        let mut agent = agent_with_slash("/log");
+        let mut agent = agent_with_slash("/clear");
         let display = agent
             .prompt
             .slash_snapshot()
             .matches
             .iter()
-            .find(|row| row.display == "/log" || row.display == "/transcript")
+            .find(|row| row.display == "/clear" || row.display == "/new")
             .map(|row| row.display.clone())
-            .expect("/log or /transcript in slash menu");
+            .expect("/clear or /new in slash menu");
         select_display(&mut agent, &display);
         let outcome = agent.handle_prompt_key_for_test(&enter());
         assert!(
-            matches!(outcome, InputOutcome::Action(Action::SendPrompt(ref text)) if text == "/log"),
+            matches!(outcome, InputOutcome::Action(Action::SendPrompt(ref text)) if text == "/clear"),
             "got {outcome:?}; prompt={:?}",
             agent.prompt.text()
         );

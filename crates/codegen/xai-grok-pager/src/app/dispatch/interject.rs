@@ -186,6 +186,12 @@ pub(super) fn dispatch_send_prompt_now(
     app.pending_image_notices
         .extend(agent.skipped_image_send_notice(&build.skipped_display_numbers));
     let blocks = build.blocks;
+    if blocks
+        .iter()
+        .any(|b| matches!(b, agent_client_protocol::ContentBlock::Image(_)))
+    {
+        agent.session_has_images = true;
+    }
 
     // Optimistic queue-pane echo, reconciled by the shell's queue broadcast.
     let sid_str = session_id.0.to_string();
