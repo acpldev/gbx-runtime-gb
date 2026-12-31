@@ -132,8 +132,9 @@ jobs:
     timeout-minutes: 180
     env:
       # Space-separated target=asset pairs built on this runner. Both macOS
-      # targets share one macos-15 runner because macOS runner capacity
-      # is scarce and one acquired machine beats two queued ones.
+      # targets share one macos-15-intel runner: GitHub's hosted macOS arm64
+      # pool frequently hits capacity timeouts, while Intel macOS uses a separate
+      # pool and Apple's universal SDK cross-compiles aarch64-apple-darwin.
       BUILDS: ${{ matrix.builds }}
       RUNTIME_VERSION: ${{ needs.prepare.outputs.version }}
       SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
@@ -142,8 +143,8 @@ jobs:
       matrix:
         include:
           - name: darwin
-            runner: macos-15
-            builds: aarch64-apple-darwin=gbx-runtime-darwin-arm64 x86_64-apple-darwin=gbx-runtime-darwin-amd64
+            runner: macos-15-intel
+            builds: x86_64-apple-darwin=gbx-runtime-darwin-amd64 aarch64-apple-darwin=gbx-runtime-darwin-arm64
           - name: linux-amd64
             runner: ubuntu-latest
             builds: x86_64-unknown-linux-gnu=gbx-runtime-linux-amd64
