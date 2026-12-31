@@ -495,11 +495,11 @@ impl WelcomeLayout {
 
 /// Controls what the version badge renders.
 pub(super) enum VersionBadgeMode<'a> {
-    /// Full badge: team | tier | api_key | **Grok Build** VERSION+channel (right-aligned).
+    /// Full badge: team | tier | api_key | **GBX** VERSION+channel (right-aligned).
     Full { subscription_tier: Option<&'a str> },
     /// Hero footer: team | api_key | channel (right-aligned, gray).
     HeroFooter,
-    /// Hero inline: **Grok Build**  VERSION (left-aligned).
+    /// Hero inline: **GBX**  VERSION (left-aligned).
     HeroInline,
 }
 
@@ -544,7 +544,7 @@ pub(super) fn render_version_badge(
         ));
         spans.push(sep.clone());
     }
-    if show_api_key && is_api_key_auth {
+    if show_api_key && is_api_key_auth && !xai_grok_shell::gbx_control::is_configured() {
         spans.push(Span::styled(
             "Logged in with API key",
             Style::default().fg(theme.gray),
@@ -556,7 +556,7 @@ pub(super) fn render_version_badge(
     match &mode {
         VersionBadgeMode::Full { .. } => {
             spans.push(Span::styled(
-                "Grok Build  ",
+                "GBX  ",
                 Style::default()
                     .fg(theme.text_primary)
                     .add_modifier(Modifier::BOLD),
@@ -576,7 +576,7 @@ pub(super) fn render_version_badge(
         }
         VersionBadgeMode::HeroInline => {
             spans.push(Span::styled(
-                "Grok Build  ",
+                "GBX  ",
                 Style::default()
                     .fg(theme.text_primary)
                     .add_modifier(Modifier::BOLD),
@@ -1027,7 +1027,7 @@ fn render_welcome_trust(
         Line::default(),
         // Two lines so the warning never clips at narrow / compact widths (a single ~78-char line would truncate "...posing security risks")
         Line::from(Span::styled(
-            "Grok Build may run or modify contents in this directory,",
+            "GBX may run or modify contents in this directory,",
             Style::default().fg(theme.gray),
         ))
         .alignment(Alignment::Center),
@@ -1761,13 +1761,21 @@ fn render_welcome_done(
     } else {
         0
     };
-    let changelog_height = if p.has_access && !show_picker && !p.changelog_bullets.is_empty() {
-        2 + p.changelog_bullets.len() as u16
+    let remote_changelog_allowed =
+        xai_grok_config::Distribution::current().allows(xai_grok_config::Capability::RemoteFetch);
+    let changelog_bullets: &[String] = if remote_changelog_allowed {
+        p.changelog_bullets
+    } else {
+        &[]
+    };
+    let changelog_has_full_notes = remote_changelog_allowed && p.changelog_has_full_notes;
+    let changelog_height = if p.has_access && !show_picker && !changelog_bullets.is_empty() {
+        2 + changelog_bullets.len() as u16
     } else {
         0
     };
-    // Changelog is reachable via this menu row (ctrl+l). Show from the first frame so the menu doesn't shift while the CDN fetch completes.
-    let show_changelog_action = p.has_access && !show_picker;
+    // Changelog is reachable via this menu row only when remote release notes are enabled.
+    let show_changelog_action = remote_changelog_allowed && p.has_access && !show_picker;
 
     let gate_menu;
     let owned_menu;
@@ -1937,8 +1945,8 @@ fn render_welcome_done(
             p.mouse_pos,
             p.announcement,
             p.welcome_announcement_expanded,
-            p.changelog_bullets,
-            p.changelog_has_full_notes,
+            changelog_bullets,
+            changelog_has_full_notes,
             p.upgrade_cta,
             #[cfg(feature = "local-workspace")]
             show_workspace_picker.then_some((
@@ -2016,15 +2024,15 @@ fn render_welcome_done(
             announcement_rect = block;
             announcement_truncated = truncated;
             upgrade_cta_rect = cta_rect;
-        } else {
+        } else if !changelog_bullets.is_empty() {
             changelog_cta_rect = render_changelog_section(
                 info_area,
                 buf,
                 theme,
-                p.changelog_bullets,
+                changelog_bullets,
                 MENU_MIN_WIDTH,
                 content_area.height,
-                p.changelog_has_full_notes,
+                changelog_has_full_notes,
                 p.mouse_pos,
             );
         }
@@ -2744,13 +2752,59 @@ mod tests {
                 "badge must not label the product: {rendered:?}"
             );
         }
-        assert!(full.contains("Grok Build"), "full badge: {full:?}");
-        assert!(inline.contains("Grok Build"), "inline badge: {inline:?}");
+        assert!(full.contains("GBX"), "full badge: {full:?}");
+        assert!(inline.contains("GBX"), "inline badge: {inline:?}");
+        assert!(!full.contains("Grok Build"), "full badge: {full:?}");
+        assert!(!inline.contains("Grok Build"), "inline badge: {inline:?}");
         assert!(footer.contains("acme"), "footer keeps the team: {footer:?}");
         assert!(
             !footer.ends_with('\u{2502}'),
             "footer must not end on a separator: {footer:?}"
         );
+    }
+
+    #[test]
+    fn gbx_welcome_renders_gbx_branding_subtitle_and_hides_changelog() {
+        let auth = AuthState::Done;
+        let trust = TrustState::Done;
+        let bullets = vec!["Upstream change".to_string()];
+        let mut params = render_params(&auth, &trust, None);
+        params.changelog_bullets = &bullets;
+        params.changelog_has_full_notes = true;
+
+        let area = Rect::new(0, 0, 120, 40);
+        let mut buf = Buffer::empty(area);
+        let mut prompt = PromptWidget::new();
+        let mut picker = PickerState::default();
+        let result = render_welcome(area, &mut buf, &params, &mut prompt, &mut picker);
+        let rendered = buffer_text(&buf);
+
+        assert!(
+            rendered.contains(&format!("GBX  {}", xai_grok_version::VERSION)),
+            "missing GBX version badge:\n{rendered}"
+        );
+        assert!(
+            rendered.contains(
+                "Switch providers with /provider · models with /model · quota with /usage"
+            ),
+            "missing GBX subtitle:\n{rendered}"
+        );
+        assert!(
+            !rendered.contains("Grok Build"),
+            "stale Grok Build branding:\n{rendered}"
+        );
+        assert!(
+            !rendered.contains("/feedback"),
+            "stale /feedback reference:\n{rendered}"
+        );
+        assert!(
+            !rendered.contains("Changelog"),
+            "dead Changelog chrome visible under Distribution::GBX:\n{rendered}"
+        );
+        assert!(!result.changelog_action_present);
+        assert!(result.changelog_cta_rect.is_none());
+        // Menu has exactly New worktree, Resume session, Quit (3 rows).
+        assert_eq!(result.menu_rects.len(), 3);
     }
 
     #[test]

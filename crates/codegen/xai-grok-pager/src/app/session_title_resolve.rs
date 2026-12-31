@@ -23,9 +23,10 @@ fn title_key(s: &str) -> String {
 /// The title miss stays visible even when remote restore produces the final error.
 /// Debug formatting: the arg is arbitrary user text.
 pub(crate) fn title_miss_hint(arg: &str) -> String {
+    let cmd = super::resume_command_prefix();
     format!(
         "no session id or title matched {arg:?} for this directory; \
-         try `grok sessions search {arg:?}`"
+         try `{cmd} sessions search {arg:?}`"
     )
 }
 
@@ -66,9 +67,10 @@ pub(crate) fn select_by_title<'a>(
                 .map(|s| format!("  {}  {:?}", s.info.id, s.display_title()))
                 .collect::<Vec<_>>()
                 .join("\n");
+            let cmd = super::resume_command_prefix();
             anyhow::bail!(
                 "Multiple sessions match title {:?}:\n{listing}\n\
-                 Resume by session id instead: grok --resume <session-id>",
+                 Resume by session id instead: {cmd} --resume <session-id>",
                 arg.trim()
             );
         }

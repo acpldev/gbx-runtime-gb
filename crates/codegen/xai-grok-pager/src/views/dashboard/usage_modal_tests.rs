@@ -163,6 +163,7 @@ fn usage_modal_renders_allowance_from_app_balance() {
         prepaid_balance_cents: None,
         period_type: None,
         is_unified_billing_user: None,
+        gbx_usage: None,
     };
 
     let content = render_with_modal(&mut state, area, Some(&balance));

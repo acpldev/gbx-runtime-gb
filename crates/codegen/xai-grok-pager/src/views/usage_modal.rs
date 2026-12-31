@@ -799,6 +799,9 @@ fn allowance_lines(
     bal: &CreditBalance,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
+    if let Some(gbx) = bal.gbx_usage.as_ref() {
+        return gbx_allowance_lines(gbx, theme);
+    }
     let mut lines: Vec<Line<'static>> = Vec::new();
 
     // "Weekly limit", "Monthly limit", or "Usage", plus the plan name
@@ -852,6 +855,188 @@ fn allowance_lines(
             format!("Usage: ${used:.2} / ${cap:.2} per month"),
         ));
     }
+    lines
+}
+
+fn gbx_allowance_lines(
+    gbx: &xai_grok_shell::gbx_control::UsageResponse,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line<'static>> = Vec::new();
+
+    let mut header = format!(
+        "Provider: {}",
+        if gbx.provider.name.is_empty() {
+            "gbx"
+        } else {
+            gbx.provider.name.as_str()
+        }
+    );
+    if !gbx.provider.protocol.is_empty() {
+        header.push_str(&format!(" ({})", gbx.provider.protocol));
+    }
+    if !gbx.provider.plan.is_empty() {
+        header.push_str(&format!(" · {}", gbx.provider.plan));
+    }
+    lines.push(Line::styled(header, header_style(theme)));
+
+    const BAR_WIDTH: usize = 30;
+    for q in &gbx.quotas {
+        lines.push(Line::default());
+        let label = if q.label.is_empty() {
+            "Quota"
+        } else {
+            &q.label
+        };
+        lines.push(plain(theme, label));
+        let pct = q.effective_used_pct();
+        let pct_int = pct.floor() as i64;
+        let filled = (((pct / 100.0) * BAR_WIDTH as f64).round() as usize).min(BAR_WIDTH);
+        lines.push(Line::from(vec![
+            Span::styled(
+                "\u{2588}".repeat(filled),
+                Style::default().fg(theme.gray_bright),
+            ),
+            Span::styled(
+                "\u{2591}".repeat(BAR_WIDTH - filled),
+                Style::default().fg(theme.gray_dim),
+            ),
+            Span::styled(
+                format!("  {pct_int}%"),
+                Style::default().fg(theme.text_primary),
+            ),
+        ]));
+        match (q.used, q.total, q.effective_remaining()) {
+            (Some(used), Some(total), Some(rem)) => {
+                let left_text = if q.unit.is_empty() || q.unit.eq_ignore_ascii_case("credits") {
+                    format!(
+                        "   {} left",
+                        xai_grok_shell::gbx_control::format_credit_count(rem)
+                    )
+                } else {
+                    format!(
+                        "   {} {} left",
+                        xai_grok_shell::gbx_control::format_credit_count(rem),
+                        q.unit
+                    )
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        format!(
+                            "{} / {} ({pct_int}% used)",
+                            xai_grok_shell::gbx_control::format_credit_count(used),
+                            xai_grok_shell::gbx_control::format_credit_count(total),
+                        ),
+                        Style::default().fg(theme.text_primary),
+                    ),
+                    Span::styled(left_text, theme.muted()),
+                ]));
+            }
+            (Some(used), Some(total), None) => {
+                lines.push(plain(
+                    theme,
+                    format!(
+                        "{} / {} ({pct_int}% used)",
+                        xai_grok_shell::gbx_control::format_credit_count(used),
+                        xai_grok_shell::gbx_control::format_credit_count(total),
+                    ),
+                ));
+            }
+            (_, _, Some(rem)) => {
+                let left_text = if q.unit.is_empty() || q.unit.eq_ignore_ascii_case("credits") {
+                    format!(
+                        "{} left ({pct_int}% used)",
+                        xai_grok_shell::gbx_control::format_credit_count(rem)
+                    )
+                } else {
+                    format!(
+                        "{} {} left ({pct_int}% used)",
+                        xai_grok_shell::gbx_control::format_credit_count(rem),
+                        q.unit
+                    )
+                };
+                lines.push(plain(theme, left_text));
+            }
+            _ => {}
+        }
+        if !q.reset_at.is_empty() {
+            lines.push(muted_line(theme, format!("Resets: {}", q.reset_at)));
+        }
+    }
+
+    if let Some(c) = gbx.credits.as_ref() {
+        let cur = if c.currency.is_empty() || c.currency.eq_ignore_ascii_case("USD") {
+            "$"
+        } else {
+            c.currency.as_str()
+        };
+        lines.push(Line::default());
+        if let Some(bal_usd) = c.balance_usd {
+            lines.push(plain(theme, format!("Balance: {cur}{bal_usd:.2}")));
+        }
+        match (c.used_usd, c.cap_usd) {
+            (Some(used), Some(cap)) if cap > 0.0 => {
+                let pct = ((used / cap) * 100.0).clamp(0.0, 100.0);
+                let filled = (((pct / 100.0) * BAR_WIDTH as f64).round() as usize).min(BAR_WIDTH);
+                lines.push(plain(
+                    theme,
+                    format!("Spend: {cur}{used:.2} / {cur}{cap:.2}"),
+                ));
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        "\u{2588}".repeat(filled),
+                        Style::default().fg(theme.gray_bright),
+                    ),
+                    Span::styled(
+                        "\u{2591}".repeat(BAR_WIDTH - filled),
+                        Style::default().fg(theme.gray_dim),
+                    ),
+                    Span::styled(
+                        format!("  {}%", pct.floor() as i64),
+                        Style::default().fg(theme.text_primary),
+                    ),
+                ]));
+            }
+            (Some(used), _) => {
+                lines.push(plain(theme, format!("Used: {cur}{used:.2}")));
+            }
+            (None, Some(cap)) if cap > 0.0 => {
+                lines.push(plain(theme, format!("Monthly budget: {cur}{cap:.2}")));
+            }
+            _ => {}
+        }
+    }
+
+    if !gbx.error.is_empty() {
+        lines.push(Line::default());
+        lines.push(muted_line(theme, format!("Quota note: {}", gbx.error)));
+    } else if gbx.quotas.is_empty() && gbx.credits.is_none() {
+        lines.push(Line::default());
+        lines.push(muted_line(
+            theme,
+            "No provider quota configured (set usage in ~/.gbx/config.yaml).",
+        ));
+    }
+
+    if let Some(proxy_usage) = xai_grok_shell::gbx_control::format_session_usage_text(gbx) {
+        lines.push(Line::default());
+        for (i, row) in proxy_usage.lines().enumerate() {
+            if i == 0 {
+                lines.push(Line::styled(row.to_string(), header_style(theme)));
+            } else {
+                lines.push(plain(theme, row));
+            }
+        }
+    }
+
+    if !gbx.proxy_log_path.is_empty() {
+        lines.push(Line::default());
+        lines.push(muted_line(
+            theme,
+            format!("Proxy log: {}", gbx.proxy_log_path),
+        ));
+    }
+
     lines
 }
 
@@ -1009,6 +1194,7 @@ mod tests {
             prepaid_balance_cents: None,
             period_type: Some("USAGE_PERIOD_TYPE_WEEKLY".to_string()),
             is_unified_billing_user: None,
+            gbx_usage: None,
         };
         let theme = Theme::current();
         let lines = usage_limit_lines(&state, Some(&bal), &theme);
@@ -1480,6 +1666,58 @@ mod tests {
                 "Model: Grok",
                 "Context: 1 / 2",
             ]
+        );
+    }
+
+    #[test]
+    fn gbx_allowance_lines_renders_credit_breakdown_and_plain_percent_windows() {
+        use xai_grok_shell::gbx_control::{
+            QuotaWindow, SessionUsage, UsageProviderInfo, UsageResponse,
+        };
+        let gbx = UsageResponse {
+            provider: UsageProviderInfo {
+                name: "qoder".into(),
+                kind: "oauth".into(),
+                protocol: "Qoder".into(),
+                plan: "Team Plan".into(),
+                default_model: "auto".into(),
+            },
+            quotas: vec![
+                QuotaWindow {
+                    label: "Team Plan".into(),
+                    used_pct: 1.0,
+                    reset_at: "May 1, 00:00".into(),
+                    used: Some(3.0),
+                    total: Some(3000.0),
+                    remaining: Some(2997.0),
+                    unit: "credits".into(),
+                },
+                QuotaWindow {
+                    label: "5h window".into(),
+                    used_pct: 42.0,
+                    reset_at: "14:00".into(),
+                    ..Default::default()
+                },
+            ],
+            credits: None,
+            session: SessionUsage::default(),
+            proxy_log_path: String::new(),
+            error: String::new(),
+        };
+        let theme = Theme::current();
+        let lines = gbx_allowance_lines(&gbx, &theme);
+        let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        assert!(
+            text.iter().any(|l| l == "3 / 3,000 (1% used)   2,997 left"),
+            "missing credit breakdown line in: {text:?}"
+        );
+        assert!(
+            text.iter().any(|l| l == "Resets: May 1, 00:00"),
+            "missing reset line in: {text:?}"
+        );
+        assert!(
+            text.iter().any(|l| l.ends_with("  42%")),
+            "missing percent bar in: {text:?}"
         );
     }
 }

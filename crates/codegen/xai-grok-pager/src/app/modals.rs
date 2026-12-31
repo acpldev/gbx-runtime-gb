@@ -51,9 +51,19 @@ impl AgentView {
         else {
             return false;
         };
-        if args_query.is_empty() || !matches!(command.as_str(), "model" | "m") {
+        if args_query.is_empty() || !matches!(command.as_str(), "model" | "m" | "provider" | "p") {
             return false;
         }
+        let prev_query = if matches!(command.as_str(), "provider" | "p") {
+            let Some(prev_query) =
+                crate::slash::commands::provider::step_back_query(models, args_query)
+            else {
+                return false;
+            };
+            prev_query
+        } else {
+            String::new()
+        };
         let command = command.clone();
         let Some(cmd) = slash_controller.registry().get(&command) else {
             return false;
@@ -70,12 +80,16 @@ impl AgentView {
             screen_mode: slash_controller.screen_mode(),
             current_title: slash_controller.current_title(),
         };
-        let Some(model_items) = cmd.suggest_args(&ctx, "") else {
+        let Some(model_items) = cmd.suggest_args(&ctx, &prev_query) else {
             return false;
         };
         if model_items.is_empty() {
             return false;
         }
+        let selected = cmd
+            .preselected_arg(&ctx, &prev_query)
+            .and_then(|target| model_items.iter().position(|row| row.insert_text == target))
+            .unwrap_or(0);
         if let Some(ActiveModal::ArgPicker {
             args_query,
             items,
@@ -84,11 +98,12 @@ impl AgentView {
             ..
         }) = active_modal.as_mut()
         {
-            args_query.clear();
+            *args_query = prev_query;
             *items = model_items.clone();
             *original_items = model_items;
-            // Model list is type-to-find: reopen input-default like the initial /model open.
+            // Reopen input-default like the initial picker open.
             *state = crate::views::picker::PickerState::input_active();
+            state.selected = selected;
         }
         true
     }
@@ -647,8 +662,9 @@ impl AgentView {
                 InputOutcome::Changed
             }
             ArgPickerStep::Selected(item) => {
-                let chains_to_effort = matches!(command_clone.as_str(), "model" | "m")
-                    && item.insert_text.ends_with(char::is_whitespace);
+                let chains_to_effort =
+                    matches!(command_clone.as_str(), "model" | "m" | "provider" | "p")
+                        && item.insert_text.ends_with(char::is_whitespace);
                 if chains_to_effort {
                     let next_query = item.insert_text.clone();
                     if let Some(cmd) = self.prompt.slash_controller.registry().get(&command_clone) {
@@ -1802,6 +1818,10 @@ impl AgentView {
                 // Arg picker: ModalWindow chrome and picker content
                 let title = match command.as_str() {
                     "model" | "m" => crate::slash::commands::model::picker_title(
+                        &self.session.models,
+                        args_query,
+                    ),
+                    "provider" | "p" => crate::slash::commands::provider::picker_title(
                         &self.session.models,
                         args_query,
                     ),

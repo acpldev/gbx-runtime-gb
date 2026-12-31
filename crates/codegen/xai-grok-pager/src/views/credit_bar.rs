@@ -31,6 +31,60 @@ pub struct CreditBalance {
     /// From credits config `is_unified_billing_user` (`None` if absent).
     /// `Some(true)` means the unified pool and buy-credits UX; `Some(false)` means the legacy on-demand (PAYG) UX.
     pub is_unified_billing_user: Option<bool>,
+    /// Populated when running under `gbx` (`GBX_CONTROL_BASE_URL`). Carries provider
+    /// metadata, quota windows, credits, proxy session token totals, and log path.
+    pub gbx_usage: Option<xai_grok_shell::gbx_control::UsageResponse>,
+}
+
+/// Convert a `GET /gbx/v1/usage` payload into a [`CreditBalance`] for the status bar
+/// and `/usage` modal.
+pub fn credit_balance_from_gbx_usage(
+    resp: xai_grok_shell::gbx_control::UsageResponse,
+) -> CreditBalance {
+    let first_quota = resp.quotas.first();
+    let usage_pct = if let Some(q) = first_quota {
+        q.effective_used_pct()
+    } else if let Some(c) = resp.credits.as_ref()
+        && let (Some(used), Some(cap)) = (c.used_usd, c.cap_usd)
+        && cap > 0.0
+    {
+        ((used / cap) * 100.0).clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    let period_end_display = first_quota
+        .map(|q| q.reset_at.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let prepaid_balance_cents = resp
+        .credits
+        .as_ref()
+        .and_then(|c| c.balance_usd)
+        .filter(|v| *v > 0.0)
+        .map(|usd| -((usd * 100.0).round() as i64));
+    let cap_cents = resp
+        .credits
+        .as_ref()
+        .and_then(|c| c.cap_usd)
+        .filter(|v| *v > 0.0)
+        .map(|usd| (usd * 100.0).round() as i64);
+    let used_cents = resp
+        .credits
+        .as_ref()
+        .and_then(|c| c.used_usd)
+        .map(|usd| (usd * 100.0).round() as i64);
+    CreditBalance {
+        usage_pct,
+        effective_usage_pct: usage_pct,
+        period_end_display,
+        pay_as_you_go: cap_cents.is_some() && prepaid_balance_cents.is_none(),
+        on_demand_cap_cents: cap_cents,
+        on_demand_used_cents: used_cents,
+        prepaid_balance_cents,
+        period_type: None,
+        is_unified_billing_user: None,
+        gbx_usage: Some(resp),
+    }
 }
 
 impl CreditBalance {
@@ -93,6 +147,9 @@ fn fmt_dollars(cents: i64) -> String {
 /// next reset time. The credits block is rendered only when the user has a positive prepaid
 /// balance.
 pub fn format_usage_summary(balance: &CreditBalance, autotopup: Option<&AutoTopupInfo>) -> String {
+    if let Some(gbx) = balance.gbx_usage.as_ref() {
+        return xai_grok_shell::gbx_control::format_usage_summary_text(gbx);
+    }
     // Floor to match the backend SpendingLimiter's `as u8` truncation (99.994% renders as 99%, never 100% until truly exhausted)
     let mut lines = vec![format!(
         "{}: {}%",
@@ -237,6 +294,63 @@ pub fn credit_bar_line_for_session(
     if gateway_chat {
         return None;
     }
+    if let Some(gbx) = balance.gbx_usage.as_ref() {
+        let name = if gbx.provider.name.is_empty() {
+            "gbx"
+        } else {
+            gbx.provider.name.as_str()
+        };
+        let (text, color) = if let Some(primary) = gbx.quotas.first() {
+            let pct = balance.usage_pct;
+            let color = if pct >= 100.0 {
+                theme.accent_error
+            } else if pct >= 80.0 {
+                theme.warning
+            } else {
+                theme.accent_success
+            };
+            let label = if primary.unit.eq_ignore_ascii_case("credits")
+                && let Some(rem) = primary.effective_remaining()
+            {
+                format!(
+                    "{name}: {} left ({pct:.0}%)",
+                    xai_grok_shell::gbx_control::format_credit_count(rem)
+                )
+            } else {
+                format!("{name}: {pct:.0}%")
+            };
+            (label, color)
+        } else if let Some(bal) = gbx.credits.as_ref().and_then(|c| c.balance_usd) {
+            let color = if bal <= 5.0 {
+                theme.warning
+            } else {
+                theme.accent_success
+            };
+            (format!("{name}: ${bal:.2}"), color)
+        } else if let Some(c) = gbx.credits.as_ref()
+            && let (Some(used), Some(cap)) = (c.used_usd, c.cap_usd)
+            && cap > 0.0
+        {
+            let pct = (used / cap) * 100.0;
+            let color = if pct >= 100.0 {
+                theme.accent_error
+            } else if pct >= 80.0 {
+                theme.warning
+            } else {
+                theme.accent_success
+            };
+            (format!("{name}: ${used:.2}/${cap:.2}"), color)
+        } else if !gbx.provider.plan.is_empty() {
+            (
+                format!("{name} ({})", gbx.provider.plan),
+                theme.text_secondary,
+            )
+        } else {
+            (format!("provider: {name}"), theme.text_secondary)
+        };
+        let style = Style::default().fg(color).bg(theme.bg_base);
+        return Some(Line::from(Span::styled(text, style)));
+    }
     let pct = balance.usage_pct;
     let color = if pct >= 100.0 {
         theme.accent_error
@@ -267,6 +381,7 @@ mod tests {
             prepaid_balance_cents: None,
             period_type: None,
             is_unified_billing_user: None,
+            gbx_usage: None,
         }
     }
 
@@ -799,5 +914,87 @@ mod tests {
         assert!(usage_warning_for_session(&b, None, true, true).is_none());
         // Build path still renders.
         assert!(credit_bar_line_for_session(&b, false, &theme, false).is_some());
+    }
+
+    #[test]
+    fn gbx_usage_renders_provider_status_and_summary() {
+        use xai_grok_shell::gbx_control::{
+            CreditsInfo, QuotaWindow, SessionUsage, UsageProviderInfo, UsageResponse,
+        };
+        let resp = UsageResponse {
+            provider: UsageProviderInfo {
+                name: "openrouter".into(),
+                kind: "api".into(),
+                protocol: "OpenAI".into(),
+                plan: "OpenRouter".into(),
+                default_model: "gpt-5.4".into(),
+            },
+            quotas: vec![QuotaWindow {
+                label: "Credit limit".into(),
+                used_pct: 42.0,
+                reset_at: "Apr 1".into(),
+                ..Default::default()
+            }],
+            credits: Some(CreditsInfo {
+                balance_usd: Some(11.5),
+                used_usd: Some(8.5),
+                cap_usd: Some(20.0),
+                currency: "USD".into(),
+            }),
+            session: SessionUsage::default(),
+            proxy_log_path: "/tmp/proxy.log".into(),
+            error: String::new(),
+        };
+        let b = credit_balance_from_gbx_usage(resp);
+        assert_eq!(b.usage_pct, 42.0);
+        assert_eq!(b.prepaid_balance_cents, Some(-1150));
+
+        let theme = Theme::default();
+        let line = credit_bar_line(&b, false, &theme);
+        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text, "openrouter: 42%");
+
+        let summary = format_usage_summary(&b, None);
+        assert!(summary.contains("Provider: openrouter (OpenAI)"));
+        assert!(summary.contains("Balance: $11.50"));
+        assert!(summary.contains("Proxy log: /tmp/proxy.log"));
+    }
+
+    #[test]
+    fn gbx_credit_quota_window_renders_remaining_credits_pill() {
+        use xai_grok_shell::gbx_control::{
+            QuotaWindow, SessionUsage, UsageProviderInfo, UsageResponse,
+        };
+        let resp = UsageResponse {
+            provider: UsageProviderInfo {
+                name: "qoder".into(),
+                kind: "oauth".into(),
+                protocol: "Qoder".into(),
+                plan: "Team Plan".into(),
+                default_model: "auto".into(),
+            },
+            quotas: vec![QuotaWindow {
+                label: "Team Plan".into(),
+                used_pct: 1.0,
+                reset_at: "May 1, 00:00".into(),
+                used: Some(3.0),
+                total: Some(3000.0),
+                remaining: Some(2997.0),
+                unit: "credits".into(),
+            }],
+            credits: None,
+            session: SessionUsage::default(),
+            proxy_log_path: String::new(),
+            error: String::new(),
+        };
+        let b = credit_balance_from_gbx_usage(resp);
+        let theme = Theme::default();
+        let line = credit_bar_line(&b, false, &theme);
+        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text, "qoder: 2,997 left (1%)");
+        assert_eq!(
+            line.spans.first().and_then(|s| s.style.fg),
+            Some(theme.accent_success)
+        );
     }
 }

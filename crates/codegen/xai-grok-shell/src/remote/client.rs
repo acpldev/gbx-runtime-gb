@@ -14,7 +14,7 @@ const GROK_CODE_WEB_URL: &str = "https://grok.com";
 
 pub fn share_url(permission_id: &str) -> String {
     let web_url =
-        std::env::var("GROK_CODE_WEB_URL").unwrap_or_else(|_| GROK_CODE_WEB_URL.to_string());
+        std::env::var("GBX_GROK_CODE_WEB_URL").unwrap_or_else(|_| GROK_CODE_WEB_URL.to_string());
     format!("{}/build/share/{}", web_url, permission_id)
 }
 
@@ -322,7 +322,7 @@ impl BackendClient {
         Self {
             client: reqwest_middleware::ClientBuilder::new(reqwest_client.clone()).build(),
             reqwest_client,
-            base_url: std::env::var("GROK_CODE_BACKEND_URL")
+            base_url: std::env::var("GBX_GROK_CODE_BACKEND_URL")
                 .unwrap_or_else(|_| GROK_CODE_BACKEND_URL.to_string()),
             auth_manager: None,
         }
@@ -672,13 +672,36 @@ pub(crate) fn parse_remote_model_value(
         })
         .unwrap_or_default();
 
+    let base_description = get_string(obj, "description");
+    let rate_multiplier = get_f64(obj, "rate_multiplier")
+        .or_else(|| get_f64(obj, "rateMultiplier"))
+        .or_else(|| {
+            meta.and_then(|m| {
+                get_f64(m, "rate_multiplier").or_else(|| get_f64(m, "rateMultiplier"))
+            })
+        })
+        .filter(|r| r.is_finite() && *r >= 0.0);
+    let description = match (base_description, rate_multiplier) {
+        (desc, None) => desc,
+        (None, Some(rate)) => Some(crate::gbx_control::format_rate_multiplier(rate)),
+        (Some(desc), Some(rate)) => {
+            let badge = crate::gbx_control::format_rate_multiplier(rate);
+            let trimmed = desc.trim();
+            if trimmed.is_empty() {
+                Some(badge)
+            } else {
+                Some(format!("{trimmed} · {badge}"))
+            }
+        }
+    };
+
     Some(crate::agent::config::ModelEntryConfig {
         id,
         model,
         model_family,
         base_url,
         name,
-        description: get_string(obj, "description"),
+        description,
         notice: obj
             .get(MODEL_NOTICE_META_KEY)
             .or_else(|| meta.and_then(|m| m.get(MODEL_NOTICE_META_KEY)))

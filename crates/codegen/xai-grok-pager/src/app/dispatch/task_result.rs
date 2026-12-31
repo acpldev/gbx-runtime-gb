@@ -616,6 +616,143 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
             }
             vec![]
         }
+        TaskResult::ProvidersListed { agent_id, result } => {
+            let msg = match result {
+                Ok(resp) => xai_grok_shell::gbx_control::format_providers_table(&resp),
+                Err(err) => format!("Failed to list providers: {err}"),
+            };
+            if let Some(agent) = agent_id.and_then(|id| app.agents.get_mut(&id)) {
+                agent.scrollback.push_block(RenderBlock::system(msg));
+            } else if let Some(d) = app.dashboard.as_mut() {
+                d.error_toast = Some(msg);
+            }
+            vec![]
+        }
+        TaskResult::ProvidersPrefetched => vec![],
+        TaskResult::ProviderSwitched {
+            agent_id,
+            session_id,
+            result,
+        } => match result {
+            Ok((switched, model_state)) => {
+                if let Some(ms) = model_state {
+                    let new_models = crate::acp::model_state::ModelState::from(Some(ms));
+                    app.models.update_catalog(new_models.available.clone());
+                    if let Some(id) = new_models.current {
+                        app.models.set_current(id, None);
+                    }
+                    for agent in app.agents.values_mut() {
+                        agent
+                            .session
+                            .models
+                            .update_catalog(new_models.available.clone());
+                        agent.refresh_context_total();
+                    }
+                }
+                let mut detail = Vec::new();
+                if !switched.provider.protocol.is_empty() {
+                    detail.push(switched.provider.protocol.clone());
+                }
+                let display_model = if !switched.default_model_name.trim().is_empty() {
+                    Some(switched.default_model_name.trim().to_string())
+                } else if !switched.default_model.trim().is_empty() {
+                    let raw = switched.default_model.trim();
+                    switched
+                        .model_options
+                        .iter()
+                        .find(|m| m.id.eq_ignore_ascii_case(raw))
+                        .map(|m| m.name.trim())
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            app.models
+                                .available
+                                .iter()
+                                .find(|(id, _)| id.0.eq_ignore_ascii_case(raw))
+                                .map(|(_, info)| info.name.trim())
+                                .filter(|s| !s.is_empty())
+                        })
+                        .map(str::to_string)
+                        .or_else(|| Some(raw.to_string()))
+                } else {
+                    None
+                };
+                if let Some(display_model) = display_model {
+                    detail.push(format!("model: {display_model}"));
+                }
+                if !switched.effort.is_empty() {
+                    detail.push(format!("effort: {}", switched.effort));
+                }
+                let suffix = if detail.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", detail.join(", "))
+                };
+                let saved = if switched.persisted {
+                    " [saved as default]"
+                } else {
+                    ""
+                };
+                let msg = format!(
+                    "Switched provider to {}{suffix}{saved}",
+                    switched.provider.name
+                );
+
+                let parsed_effort = switched
+                    .effort
+                    .trim()
+                    .parse::<xai_grok_shell::sampling::types::ReasoningEffort>()
+                    .ok();
+
+                let mut effects = Vec::new();
+                if let Some(id) = agent_id {
+                    let prev_model_id = app
+                        .agents
+                        .get(&id)
+                        .and_then(|a| a.session.models.current.clone());
+                    if let Some(agent) = app.agents.get_mut(&id) {
+                        agent.scrollback.push_block(RenderBlock::system(msg));
+                    }
+                    if let Some(sid) = session_id
+                        && !switched.default_model.is_empty()
+                    {
+                        effects.push(Effect::SwitchModel {
+                            agent_id: id,
+                            session_id: sid,
+                            choice: crate::app::actions::ModelChoice {
+                                model_id: acp::ModelId::new(std::sync::Arc::from(
+                                    switched.default_model.as_str(),
+                                )),
+                                effort: parsed_effort,
+                                context_window_selection: None,
+                            },
+                            prev_model_id,
+                        });
+                    }
+                    effects.push(Effect::FetchBilling {
+                        agent_id: id,
+                        silent: true,
+                        nonce: 0,
+                    });
+                    effects.push(Effect::PrefetchProviders);
+                } else {
+                    if let Some(d) = app.dashboard.as_mut() {
+                        d.error_toast = Some(msg);
+                    }
+                    effects.push(Effect::FetchAppBilling { nonce: 0 });
+                    effects.push(Effect::PrefetchProviders);
+                }
+                effects
+            }
+            Err(err) => {
+                let msg = format!("Failed to switch provider: {err}");
+                if let Some(agent) = agent_id.and_then(|id| app.agents.get_mut(&id)) {
+                    agent.scrollback.push_block(RenderBlock::system(msg));
+                } else if let Some(d) = app.dashboard.as_mut() {
+                    d.error_toast = Some(msg);
+                }
+                vec![]
+            }
+        },
         TaskResult::GateRefreshed { settings } => handle_gate_refreshed(app, settings),
         TaskResult::SessionLoaded {
             agent_id,

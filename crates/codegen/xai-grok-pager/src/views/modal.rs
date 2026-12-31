@@ -377,7 +377,21 @@ pub(crate) fn default_palette_entries(
     sharing_enabled: bool,
     slash: &crate::slash::SlashController,
 ) -> Vec<PaletteEntry> {
+    default_palette_entries_for(
+        sharing_enabled,
+        slash,
+        xai_grok_config::Distribution::current(),
+    )
+}
+
+fn default_palette_entries_for(
+    sharing_enabled: bool,
+    slash: &crate::slash::SlashController,
+    distribution: xai_grok_config::Distribution,
+) -> Vec<PaletteEntry> {
     let screen_mode = slash.screen_mode();
+    let allow_remote_cloud = distribution.allows(xai_grok_config::Capability::RemoteFetch);
+    let allow_feedback = distribution.allows(xai_grok_config::Capability::Telemetry);
     let mut entries = vec![
         PaletteEntry {
             label: "Session".into(),
@@ -450,6 +464,11 @@ pub(crate) fn default_palette_entries(
             command: PaletteCommand::SlashCommand("/context".into()),
         },
         PaletteEntry {
+            label: "Usage & Quotas".into(),
+            shortcut: "/usage".into(),
+            command: PaletteCommand::SlashCommand("/usage".into()),
+        },
+        PaletteEntry {
             label: "View Plan".into(),
             shortcut: "/view-plan".into(),
             command: PaletteCommand::SlashCommand("/view-plan".into()),
@@ -463,6 +482,11 @@ pub(crate) fn default_palette_entries(
             label: "Model & Input".into(),
             shortcut: String::new(),
             command: PaletteCommand::SectionHeader("Model & Input".into()),
+        },
+        PaletteEntry {
+            label: "Switch Provider".into(),
+            shortcut: "/provider".into(),
+            command: PaletteCommand::SlashCommand("/provider ".into()),
         },
         PaletteEntry {
             label: "Switch Model".into(),
@@ -577,10 +601,25 @@ pub(crate) fn default_palette_entries(
         },
     ];
     entries.retain(|entry| {
-        if !sharing_enabled
-            && matches!(&entry.command, PaletteCommand::SlashCommand(s) if s.trim() == "/share")
-        {
-            return false;
+        match &entry.command {
+            PaletteCommand::OpenFeedbackModal if !allow_feedback => return false,
+            PaletteCommand::HowTo if !allow_remote_cloud => return false,
+            PaletteCommand::SlashCommand(s) if s.trim() == "/share" => {
+                if !sharing_enabled || !allow_remote_cloud {
+                    return false;
+                }
+            }
+            PaletteCommand::SlashCommand(s) if s.trim() == "/provider" => {
+                if !xai_grok_shell::gbx_control::is_configured() {
+                    return false;
+                }
+            }
+            PaletteCommand::SlashCommand(s) if s.trim() == "/usage" => {
+                if !slash.usage_command_visible() {
+                    return false;
+                }
+            }
+            _ => {}
         }
         if let PaletteCommand::SlashCommand(text) = &entry.command
             && let Some(invocation) = crate::slash::parse_invocation(text.trim())
@@ -1328,11 +1367,53 @@ mod palette_sharing_tests {
     }
     #[test]
     fn default_palette_includes_share_when_enabled() {
-        let entries = default_palette_entries(true, &slash(crate::app::ScreenMode::Fullscreen));
+        let entries = default_palette_entries_for(
+            true,
+            &slash(crate::app::ScreenMode::Fullscreen),
+            xai_grok_config::Distribution::STOCK,
+        );
         assert!(
             has_share(&entries),
-            "/share should be present when sharing_enabled=true"
+            "/share should be present in STOCK when sharing_enabled=true"
         );
+    }
+
+    #[test]
+    fn gbx_distribution_hides_removed_xai_palette_entries() {
+        let entries = default_palette_entries_for(
+            true,
+            &slash(crate::app::ScreenMode::Fullscreen),
+            xai_grok_config::Distribution::GBX,
+        );
+        assert!(
+            !has_share(&entries),
+            "/share must be hidden under Distribution::GBX"
+        );
+        assert!(
+            !entries
+                .iter()
+                .any(|e| matches!(e.command, PaletteCommand::OpenFeedbackModal)),
+            "/feedback must be hidden under Distribution::GBX"
+        );
+        assert!(
+            !entries
+                .iter()
+                .any(|e| matches!(e.command, PaletteCommand::HowTo)),
+            "/docs (HowTo) must be hidden under Distribution::GBX"
+        );
+        for kept in [
+            "New Session",
+            "New Session in Worktree",
+            "Resume Session",
+            "Switch Model",
+            "Settings",
+            "Quit",
+        ] {
+            assert!(
+                entries.iter().any(|e| e.label == kept),
+                "expected palette item {kept:?} to remain visible under Distribution::GBX"
+            );
+        }
     }
     #[test]
     fn default_palette_includes_dashboard() {
@@ -1445,11 +1526,20 @@ mod palette_sharing_tests {
     }
     #[test]
     fn filter_palette_includes_share_when_enabled_and_matched() {
-        let entries =
-            filter_palette_entries("share", true, &slash(crate::app::ScreenMode::Fullscreen));
+        let entries = default_palette_entries_for(
+            true,
+            &slash(crate::app::ScreenMode::Fullscreen),
+            xai_grok_config::Distribution::STOCK,
+        );
         assert!(
             has_share(&entries),
-            "/share should match a 'share' query when sharing_enabled=true"
+            "/share should be present in STOCK when sharing_enabled=true"
+        );
+        let gbx_entries =
+            filter_palette_entries("share", true, &slash(crate::app::ScreenMode::Fullscreen));
+        assert!(
+            !has_share(&gbx_entries),
+            "/share must stay hidden when filtering under Distribution::GBX"
         );
     }
     #[test]

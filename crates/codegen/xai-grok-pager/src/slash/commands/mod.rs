@@ -45,6 +45,7 @@ pub mod personas;
 pub mod plan;
 pub mod plugin;
 pub mod privacy;
+pub mod provider;
 pub mod queue;
 pub mod recap;
 pub mod release_notes;
@@ -83,12 +84,12 @@ pub fn builtin_commands() -> Vec<Arc<dyn SlashCommand>> {
         Arc::new(workflows::WorkflowsCommand),
         Arc::new(plugin::PluginsCommand),
         Arc::new(btw::BtwCommand),
-        Arc::new(voice::VoiceCommand),
         Arc::new(new::NewCommand),
         // Per turn.
         Arc::new(effort::EffortCommand),
         Arc::new(context_window::ContextWindowCommand),
         Arc::new(model::ModelCommand),
+        Arc::new(provider::ProviderCommand),
         Arc::new(context::ContextCommand),
         Arc::new(compact::CompactCommand),
         Arc::new(fork::ForkCommand),
@@ -109,7 +110,6 @@ pub fn builtin_commands() -> Vec<Arc<dyn SlashCommand>> {
         Arc::new(queue::QueueCommand),
         // This session and what came out of it.
         Arc::new(session_info::SessionInfoCommand),
-        Arc::new(share::ShareCommand),
         Arc::new(rename::RenameCommand),
         Arc::new(history::HistoryCommand),
         Arc::new(transcript::TranscriptCommand),
@@ -141,18 +141,10 @@ pub fn builtin_commands() -> Vec<Arc<dyn SlashCommand>> {
         // Reached for occasionally.
         Arc::new(timeline::TimelineCommand),
         Arc::new(cd::CdCommand),
-        Arc::new(imagine::ImagineCommand),
-        Arc::new(imagine_video::ImagineVideoCommand),
-        // Docs, account and one-off maintenance.
-        Arc::new(docs::DocsCommand),
-        Arc::new(release_notes::ReleaseNotesCommand),
-        Arc::new(announcements::AnnouncementsCommand),
-        Arc::new(feedback::FeedbackCommand),
+        // Account and one-off maintenance.
         Arc::new(privacy::PrivacyCommand),
         Arc::new(doctor::DoctorCommand),
         Arc::new(import_claude::ImportClaudeCommand),
-        Arc::new(login::LoginCommand),
-        Arc::new(logout::LogoutCommand),
         Arc::new(home::HomeCommand),
         Arc::new(delete::DeleteCommand),
         Arc::new(help::HelpCommand),
@@ -754,16 +746,27 @@ mod tests {
         assert!(reg.get("recap").is_none());
     }
     #[test]
-    fn voice_hidden_by_default_in_registry_until_revealed() {
-        let mut reg = CommandRegistry::new(builtin_commands());
-        assert!(
-            reg.get("voice").is_none(),
-            "/voice must be fail-closed until set_voice_visible(true)"
-        );
-        reg.set_voice_visible(true);
-        assert!(reg.get("voice").is_some());
-        reg.set_voice_visible(false);
-        assert!(reg.get("voice").is_none());
+    fn xai_proprietary_commands_removed_from_gbx_builtins() {
+        let reg = CommandRegistry::new(builtin_commands());
+        for removed in [
+            "voice",
+            "feedback",
+            "share",
+            "announcements",
+            "imagine",
+            "imagine-video",
+            "login",
+            "logout",
+            "release-notes",
+            "docs",
+        ] {
+            assert!(
+                reg.get(removed).is_none(),
+                "/{removed} should be removed in gbx-runtime-gb"
+            );
+        }
+        assert!(reg.get("provider").is_some());
+        assert!(reg.get("p").is_some());
     }
     /// Every pager builtin trigger key must appear in the shell's `PAGER_COMMAND_KEYS`.
     /// Add new names there when adding a pager builtin.

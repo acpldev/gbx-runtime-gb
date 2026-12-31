@@ -1095,6 +1095,37 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::ShowContextInfo => dispatch_show_context_info(app),
         Action::ShowUsage => dispatch_show_usage(app),
         Action::ManageBilling => dispatch_manage_billing(app),
+        Action::ListProviders => {
+            let agent_id = match app.active_view {
+                ActiveView::Agent(id) => Some(id),
+                _ => None,
+            };
+            vec![Effect::ListProviders { agent_id }]
+        }
+        Action::SwitchProvider {
+            name,
+            model,
+            effort,
+            persist,
+        } => {
+            let (agent_id, session_id) = match app.active_view {
+                ActiveView::Agent(id) => (
+                    Some(id),
+                    app.agents
+                        .get(&id)
+                        .and_then(|a| a.session.session_id.clone()),
+                ),
+                _ => (None, None),
+            };
+            vec![Effect::SwitchProvider {
+                agent_id,
+                session_id,
+                name,
+                model,
+                effort,
+                persist,
+            }]
+        }
         Action::ShowQueue => dispatch_show_queue(app),
         Action::ShowTasks => dispatch_show_tasks(app),
         Action::ShowPlan => dispatch_show_plan(app),

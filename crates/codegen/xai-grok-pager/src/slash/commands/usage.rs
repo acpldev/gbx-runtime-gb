@@ -28,7 +28,7 @@ fn auth_method_is_external_provider(method: &acp::AuthMethod) -> bool {
 }
 
 fn auth_provider_env_set() -> bool {
-    std::env::var("GROK_AUTH_PROVIDER_COMMAND")
+    std::env::var("GBX_GROK_AUTH_PROVIDER_COMMAND")
         .ok()
         .is_some_and(|s| !s.trim().is_empty())
 }
@@ -50,38 +50,21 @@ impl SlashCommand for UsageCommand {
     slash_meta! {
         name: "usage",
         aliases: ["cost"],
-        description: "View usage",
-        usage: "/usage [show|manage]",
-        takes_args: true,
+        description: "View provider quota and session usage",
+        usage: "/usage",
+        takes_args: false,
     }
 
     fn visible(&self, ctx: &AppCtx) -> bool {
         ctx.usage_command_visible
     }
 
-    fn takes_args_now(&self, ctx: &AppCtx) -> bool {
-        // Non-consumer accounts get bare `/usage` only; Enter should send, not chain for args
-        ctx.usage_command_visible && ctx.billing_surface_visible
+    fn takes_args_now(&self, _ctx: &AppCtx) -> bool {
+        false
     }
 
-    fn suggest_args(&self, ctx: &AppCtx, _args_query: &str) -> Option<Vec<ArgItem>> {
-        if !ctx.usage_command_visible || !ctx.billing_surface_visible {
-            return None;
-        }
-        Some(vec![
-            ArgItem {
-                display: "show".into(),
-                match_text: "show".into(),
-                insert_text: "show".into(),
-                description: "View usage".into(),
-            },
-            ArgItem {
-                display: "manage".into(),
-                match_text: "manage".into(),
-                insert_text: "manage".into(),
-                description: "Manage billing".into(),
-            },
-        ])
+    fn suggest_args(&self, _ctx: &AppCtx, _args_query: &str) -> Option<Vec<ArgItem>> {
+        None
     }
 
     fn run(&self, ctx: &mut CommandExecCtx, args: &str) -> CommandResult {
@@ -89,18 +72,9 @@ impl SlashCommand for UsageCommand {
             return CommandResult::Error("/usage is not available.".into());
         }
         let arg = args.trim();
-        if !ctx.billing_surface_visible {
-            return match arg {
-                "" => CommandResult::Action(Action::ShowUsage),
-                _ => CommandResult::Error(format!("Unknown argument: {arg}. Use /usage")),
-            };
-        }
         match arg {
             "" | "show" => CommandResult::Action(Action::ShowUsage),
-            "manage" => CommandResult::Action(Action::ManageBilling),
-            _ => CommandResult::Error(format!(
-                "Unknown argument: {arg}. Use /usage show or /usage manage"
-            )),
+            _ => CommandResult::Error(format!("Unknown argument: {arg}. Use /usage")),
         }
     }
 }

@@ -936,4 +936,22 @@ mod tests {
             other => panic!("expected Action::SetDefaultModel(<id>), got {other:?}"),
         }
     }
+
+    #[test]
+    fn suggest_args_preserves_multiplier_description_and_leaves_plain_models_blank() {
+        let mut state = ModelState::default();
+        let (priced_id, priced_info) = plain_model("lite", "Lite");
+        let priced_info = priced_info.description(Some("0.3×".to_string()));
+        let (plain_id, plain_info) = plain_model("plain", "Plain");
+        state.available.insert(priced_id, priced_info);
+        state.available.insert(plain_id, plain_info);
+
+        let ctx = app_ctx(&state);
+        let items = ModelCommand.suggest_args(&ctx, "").unwrap();
+        let descs: Vec<(&str, &str)> = items
+            .iter()
+            .map(|i| (i.display.as_str(), i.description.as_str()))
+            .collect();
+        assert_eq!(descs, vec![("Lite", "0.3×"), ("Plain", "")]);
+    }
 }

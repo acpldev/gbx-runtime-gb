@@ -9,8 +9,20 @@ use ratatui::widgets::{Paragraph, Widget};
 use crate::render::color::blend_color;
 use crate::theme::Theme;
 
-const LOGO: &str = include_str!("../../../assets/logo/logo07.txt");
-const LOGO_SMALL: &str = include_str!("../../../assets/logo/logo05.txt");
+const LOGO: &str = "\
+⠀⣀⣀⡀⠀⣀⣀⣀⠀⠀⣀⠀⠀⣀\n\
+⣾⠛⠛⣷⠀⣿⠛⢻⣷⠀⢹⡆⢰⡏\n\
+⣿⠀⠀⠀⠀⣿⠀⢸⣿⠀⠈⣷⣾⠁\n\
+⣿⠀⣶⣶⠀⣿⠿⢿⡁⠀⠀⢸⡇⠀\n\
+⣿⠀⠀⣿⠀⣿⠀⢸⣿⠀⢀⡿⢿⡀\n\
+⢿⣤⣤⣿⠀⣿⣤⣼⡿⠀⣸⠇⠸⣇\n\
+⠀⠉⠉⠁⠀⠉⠉⠉⠀⠀⠉⠀⠀⠉\n";
+const LOGO_SMALL: &str = "\
+⣠⣤⣄⠀⣤⣤⣄⠀⣤⠀⣤\n\
+⣿⠀⠉⠀⣿⠀⣿⠀⢸⣿⡇\n\
+⣿⠰⣶⠀⣿⠶⣏⠀⠀⣿⠀\n\
+⣿⠀⣿⠀⣿⠀⣿⠀⢸⣿⡇\n\
+⠙⠛⠋⠀⠛⠛⠋⠀⠛⠀⠛\n";
 
 /// Height at or above which the small logo is shown (below it, no logo).
 const SMALL_LOGO_MIN_HEIGHT: u16 = 22;

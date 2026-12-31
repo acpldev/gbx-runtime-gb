@@ -1014,3 +1014,45 @@ async fn auth_headers_do_not_collide_with_json() {
         assert_eq!(count, 1, "duplicate header {name}");
     }
 }
+#[test]
+fn parse_remote_model_value_attaches_rate_multiplier_only_when_present() {
+    let cases = [
+        (
+            serde_json::json!({"id": "lite", "rate_multiplier": 0.3}),
+            Some("0.3×"),
+        ),
+        (
+            serde_json::json!({"id": "free", "rate_multiplier": 0.0}),
+            Some("0× (free)"),
+        ),
+        (
+            serde_json::json!({"id": "pro", "rate_multiplier": 2.0}),
+            Some("2×"),
+        ),
+        (
+            serde_json::json!({"id": "camel", "rateMultiplier": 0.6}),
+            Some("0.6×"),
+        ),
+        (
+            serde_json::json!({"id": "described", "description": "Flagship", "rate_multiplier": 8}),
+            Some("Flagship · 8×"),
+        ),
+        (
+            serde_json::json!({"id": "blank-desc", "description": "   ", "rate_multiplier": 0.4}),
+            Some("0.4×"),
+        ),
+        (serde_json::json!({"id": "plain"}), None),
+        (
+            serde_json::json!({"id": "null-rate", "rate_multiplier": null}),
+            None,
+        ),
+        (
+            serde_json::json!({"id": "desc-only", "description": "Standard model"}),
+            Some("Standard model"),
+        ),
+    ];
+    for (value, expected) in cases {
+        let parsed = parse_remote_model_value(&value, "https://default.url").unwrap();
+        assert_eq!(parsed.description.as_deref(), expected, "input={value}");
+    }
+}

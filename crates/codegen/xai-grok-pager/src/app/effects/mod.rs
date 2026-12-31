@@ -3591,22 +3591,33 @@ pub(crate) fn execute(
             let tx = acp_tx.clone();
             tasks
                 .spawn(async move {
+                    let gbx_usage = if xai_grok_shell::gbx_control::is_configured() {
+                        xai_grok_shell::gbx_control::fetch_usage(false).await.ok()
+                    } else {
+                        None
+                    };
                     match fetch_session_info(&session_id, &tx).await {
                         Ok(info) => {
                             let title = lookup_session_title(&session_id, &info.cwd)
                                 .await;
-                            let text = format_session_info(
+                            let mut fields = session_info_fields(
+                                &info,
+                                title.as_deref(),
+                                show_resolved_model,
+                            );
+                            if let Some(gbx) = gbx_usage.as_ref() {
+                                append_gbx_session_info_fields(&mut fields, gbx);
+                            }
+                            let mut text = format_session_info(
                                 &info,
                                 title.as_deref(),
                                 show_resolved_model,
                                 is_api_key_auth,
                                 api_key_env_set,
                             );
-                            let fields = session_info_fields(
-                                &info,
-                                title.as_deref(),
-                                show_resolved_model,
-                            );
+                            if let Some(gbx) = gbx_usage.as_ref() {
+                                append_gbx_session_info_text(&mut text, gbx);
+                            }
                             TaskResult::SessionInfoComplete {
                                 agent_id,
                                 session_id,
@@ -4902,6 +4913,36 @@ pub(crate) fn execute(
             let tx = acp_tx.clone();
             tasks
                 .spawn(async move {
+                    if xai_grok_shell::gbx_control::is_configured() {
+                        return match xai_grok_shell::gbx_control::fetch_usage(!silent).await {
+                            Ok(resp) => {
+                                let tier = if !resp.provider.plan.is_empty() {
+                                    Some(resp.provider.plan.clone())
+                                } else if !resp.provider.name.is_empty() {
+                                    Some(resp.provider.name.clone())
+                                } else {
+                                    None
+                                };
+                                let balance = Some(
+                                    crate::views::credit_bar::credit_balance_from_gbx_usage(resp),
+                                );
+                                TaskResult::BillingFetched {
+                                    agent_id,
+                                    balance,
+                                    silent,
+                                    subscription_tier: tier,
+                                    autotopup: crate::views::credit_bar::AutoTopupFetch::Cleared,
+                                    nonce,
+                                }
+                            }
+                            Err(error) => TaskResult::BillingError {
+                                agent_id,
+                                error,
+                                silent,
+                                nonce,
+                            },
+                        };
+                    }
                     use xai_grok_shell::extensions::billing::BillingConfigResponse;
                     let req = acp::ExtRequest::new(
                         "x.ai/billing",
@@ -4973,7 +5014,7 @@ pub(crate) fn execute(
                                 .auth_scope();
                             let auth = xai_grok_login::lookup_auth(&store, &scope)?;
                             let proxy_base = std::env::var(
-                                    "GROK_CLI_CHAT_PROXY_BASE_URL",
+                                    "GBX_GROK_CLI_CHAT_PROXY_BASE_URL",
                                 )
                                 .unwrap_or_else(|_| {
                                     xai_grok_shell::agent::config::CLI_CHAT_PROXY_BASE_URL_DEFAULT
@@ -4998,6 +5039,21 @@ pub(crate) fn execute(
             let tx = acp_tx.clone();
             tasks
                 .spawn(async move {
+                    if xai_grok_shell::gbx_control::is_configured() {
+                        return match xai_grok_shell::gbx_control::fetch_usage(true).await {
+                            Ok(resp) => {
+                                let balance = Some(
+                                    crate::views::credit_bar::credit_balance_from_gbx_usage(resp),
+                                );
+                                TaskResult::AppBillingFetched {
+                                    balance,
+                                    autotopup: crate::views::credit_bar::AutoTopupFetch::Cleared,
+                                    nonce,
+                                }
+                            }
+                            Err(error) => TaskResult::AppBillingError { error, nonce },
+                        };
+                    }
                     use xai_grok_shell::extensions::billing::BillingConfigResponse;
                     let req = acp::ExtRequest::new(
                         "x.ai/billing",
@@ -5040,6 +5096,82 @@ pub(crate) fn execute(
                         nonce,
                     }
                 });
+        }
+        Effect::ListProviders { agent_id } => {
+            tasks.spawn(async move {
+                let result = xai_grok_shell::gbx_control::fetch_providers().await;
+                TaskResult::ProvidersListed { agent_id, result }
+            });
+        }
+        Effect::PrefetchProviders => {
+            tasks.spawn(async move {
+                let _ = xai_grok_shell::gbx_control::fetch_providers().await;
+                TaskResult::ProvidersPrefetched
+            });
+        }
+        Effect::SwitchProvider {
+            agent_id,
+            session_id,
+            name,
+            model,
+            effort,
+            persist,
+        } => {
+            let tx = acp_tx.clone();
+            tasks.spawn(async move {
+                let switched = match xai_grok_shell::gbx_control::switch_provider(
+                    &name,
+                    model.as_deref(),
+                    effort.as_deref(),
+                    persist,
+                )
+                .await
+                {
+                    Ok(resp) => resp,
+                    Err(err) => {
+                        return TaskResult::ProviderSwitched {
+                            agent_id,
+                            session_id,
+                            result: Err(err),
+                        };
+                    }
+                };
+                let reload_params = serde_json::json!({
+                    "default_model": if switched.default_model.is_empty() {
+                        serde_json::Value::Null
+                    } else {
+                        serde_json::Value::String(switched.default_model.clone())
+                    },
+                    "allowed_models": if switched.models.is_empty() {
+                        serde_json::Value::Null
+                    } else {
+                        serde_json::json!(switched.models)
+                    },
+                });
+                let req = acp::ExtRequest::new(
+                    "x.ai/gbx/reload_provider_models",
+                    serde_json::value::to_raw_value(&reload_params)
+                        .expect("serialize reload_provider_models params")
+                        .into(),
+                );
+                let model_state = match acp_send(req, &tx).await {
+                    Ok(resp) => {
+                        let wrapper: serde_json::Value =
+                            serde_json::from_str(resp.0.get()).unwrap_or_default();
+                        let result = wrapper.get("result").unwrap_or(&wrapper);
+                        serde_json::from_value::<acp::SessionModelState>(result.clone()).ok()
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %err, "failed to reload provider models over ACP");
+                        None
+                    }
+                };
+                TaskResult::ProviderSwitched {
+                    agent_id,
+                    session_id,
+                    result: Ok((switched, model_state)),
+                }
+            });
         }
         Effect::DebounceSuggestions { agent_id, generation } => {
             tasks
@@ -5362,13 +5494,62 @@ fn format_session_info(
     out.truncate(out.trim_end_matches('\n').len());
     out
 }
+fn append_gbx_session_info_fields(
+    fields: &mut Vec<SessionInfoField>,
+    gbx: &xai_grok_shell::gbx_control::UsageResponse,
+) {
+    if !gbx.provider.name.is_empty() {
+        let value = if !gbx.provider.protocol.is_empty() {
+            format!("{} ({})", gbx.provider.name, gbx.provider.protocol)
+        } else {
+            gbx.provider.name.clone()
+        };
+        fields.push(SessionInfoField {
+            label: "Provider",
+            value,
+            compact: true,
+        });
+    }
+    if !gbx.provider.plan.is_empty() {
+        fields.push(SessionInfoField {
+            label: "Plan",
+            value: gbx.provider.plan.clone(),
+            compact: true,
+        });
+    }
+    if !gbx.proxy_log_path.is_empty() {
+        fields.push(SessionInfoField {
+            label: "GBX Proxy Log",
+            value: gbx.proxy_log_path.clone(),
+            compact: false,
+        });
+    }
+}
+
+fn append_gbx_session_info_text(
+    out: &mut String,
+    gbx: &xai_grok_shell::gbx_control::UsageResponse,
+) {
+    let mut extra = Vec::new();
+    append_gbx_session_info_fields(&mut extra, gbx);
+    for field in extra {
+        out.push_str("\n  ");
+        out.push_str(field.label);
+        out.push_str(": ");
+        out.push_str(&field.value);
+    }
+}
+
 /// Auth section for `/session-info`: active login method.
 ///
 /// This reflects the process login / ACP auth method, not per-model sampling credentials (a model `api_key`/`env_key` can still own the turn).
 fn format_auth_lines(is_api_key_auth: bool, api_key_env_set: bool) -> String {
+    if xai_grok_shell::gbx_control::is_configured() {
+        return String::from("  Auth method: Managed by gbx\n");
+    }
     if is_api_key_auth {
         let method = if api_key_env_set {
-            "  Auth method: API key (XAI_API_KEY)\n"
+            "  Auth method: API key (GBX_XAI_API_KEY)\n"
         } else {
             "  Auth method: API key\n"
         };

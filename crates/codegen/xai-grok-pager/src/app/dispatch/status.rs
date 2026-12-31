@@ -439,8 +439,14 @@ pub(super) fn append_consumer_billing_surface(app: &mut AppView, agent_id: Agent
     }]
 }
 
-/// `/usage manage`: open consumer billing. No-op when the surface is hidden.
+/// `/usage manage`: disabled in GBX builds (provider billing is configured in `~/.gbx/config.yaml`).
 pub(super) fn dispatch_manage_billing(app: &mut AppView) -> Vec<Effect> {
+    if xai_grok_shell::gbx_control::is_configured()
+        || !xai_grok_config::Distribution::current()
+            .allows(xai_grok_config::Capability::RemoteFetch)
+    {
+        return vec![];
+    }
     if !app.usage_visible {
         return vec![];
     }
@@ -528,7 +534,7 @@ pub(super) fn notify_session_ready(
 ) {
     notification_service.notify(NotificationEvent {
         kind: NotificationEventKind::SessionReady,
-        title: "Grok".into(),
+        title: "gbx".into(),
         body: NotificationEventKind::SessionReady.as_ref().into(),
         session_id: agent.session.session_id.as_ref().map(|s| s.0.to_string()),
     });

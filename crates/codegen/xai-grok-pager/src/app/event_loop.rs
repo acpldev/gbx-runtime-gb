@@ -1182,7 +1182,7 @@ pub(crate) async fn run(
                 .and_then(|s| s.privacy_notice_rollout)
         })
         .unwrap_or(false);
-    app.privacy_banner_reshow_days = std::env::var("GROK_PRIVACY_BANNER_RESHOW_DAYS")
+    app.privacy_banner_reshow_days = std::env::var("GBX_GROK_PRIVACY_BANNER_RESHOW_DAYS")
         .ok()
         .and_then(|v| v.trim().parse().ok())
         .or_else(|| {
@@ -1210,7 +1210,7 @@ pub(crate) async fn run(
                 .and_then(|s| s.workspace_dashboard_enabled)
         })
         .unwrap_or(false);
-    app.session_picker_grouped = std::env::var("GROK_SESSION_PICKER_GROUPED")
+    app.session_picker_grouped = std::env::var("GBX_GROK_SESSION_PICKER_GROUPED")
         .ok()
         .and_then(|v| match v.as_str() {
             "1" | "true" => Some(true),
@@ -1306,7 +1306,7 @@ pub(crate) async fn run(
         app.is_api_key_auth = app.auth_methods.iter().any(|m| {
             m.id().0.as_ref() == xai_grok_shell::agent::auth_method::XAI_API_KEY_METHOD_ID
         });
-        if !app.consumer_account() {
+        if !xai_grok_shell::gbx_control::is_configured() && !app.consumer_account() {
             app.usage_visible = false;
             app.sync_billing_surface_to_agents();
         }
@@ -1679,6 +1679,12 @@ pub(crate) async fn run(
     let mut suspend_retry_after: Option<Instant> = None;
     let mut suspend_wait_reports = SuspendWaitReports::default();
     presenter.request_presentation(&mut app, terminal, false);
+    if xai_grok_shell::gbx_control::is_configured() {
+        let effs = vec![super::actions::Effect::PrefetchProviders];
+        if process_effects(effs, &mut tasks, &mut app, &progress_tx) {
+            return Ok(finish_run(&mut app));
+        }
+    }
     if matches!(app.auth_state, AuthState::Done) {
         let effs = dispatch::dispatch(Action::RequestBundleStatus, &mut app);
         if process_effects(effs, &mut tasks, &mut app, &progress_tx) {
@@ -1811,8 +1817,8 @@ pub(crate) async fn run(
             app.finish_startup(xai_grok_telemetry::startup::StartupOutcome::Ok);
         }
     }
-    if std::env::var("GROK_OPEN_DASHBOARD_AT_STARTUP").as_deref() == Ok("1") {
-        unsafe { std::env::remove_var("GROK_OPEN_DASHBOARD_AT_STARTUP") };
+    if std::env::var("GBX_GROK_OPEN_DASHBOARD_AT_STARTUP").as_deref() == Ok("1") {
+        unsafe { std::env::remove_var("GBX_GROK_OPEN_DASHBOARD_AT_STARTUP") };
         if app.session_startup_allowed() {
             let effs = dispatch::dispatch(Action::OpenDashboard, &mut app);
             if process_effects(effs, &mut tasks, &mut app, &progress_tx) {
@@ -3123,9 +3129,31 @@ fn finish_run(app: &mut AppView) -> RunResult {
         } else {
             None
         };
+        let current_model_id = agent
+            .session
+            .models
+            .current
+            .as_ref()
+            .or(app.models.current.as_ref());
+        let model = current_model_id
+            .map(|id| id.0.to_string())
+            .filter(|s| !s.trim().is_empty());
+        let model_name = current_model_id
+            .and_then(|id| {
+                agent
+                    .session
+                    .models
+                    .available
+                    .get(id)
+                    .or_else(|| app.models.available.get(id))
+            })
+            .map(|m| m.name.trim().to_string())
+            .filter(|s| !s.is_empty());
         Some(super::ExitInfo {
             session_id: sid.0.to_string(),
             minimal: app.screen_mode.is_minimal(),
+            model,
+            model_name,
             summary,
         })
     });

@@ -17,7 +17,7 @@ use std::sync::OnceLock;
 /// Env var that forces screen-mode resolution regardless of CLI flag / config.
 /// Set only on the re-exec path so a config `[terminal] minimal = true` cannot keep a `/fullscreen` relaunch stuck in minimal, and vice-versa.
 /// Consumed (read **and removed**) exactly once at startup by [`take_screen_mode_env_override`]; not a public user interface.
-pub(crate) const GROK_SCREEN_MODE_ENV: &str = "GROK_SCREEN_MODE";
+pub(crate) const GROK_SCREEN_MODE_ENV: &str = "GBX_GROK_SCREEN_MODE";
 
 /// Derived from the clap definition itself (via [`clap::CommandFactory`]) so the classification can never drift from the CLI.
 /// Boolean switches contribute nothing: a bare word following one is the positional prompt and must be dropped on resume.
@@ -160,7 +160,7 @@ pub(crate) fn build_screen_mode_relaunch_args(
 }
 
 /// `GROK_SCREEN_MODE_SWITCH=exec` forces the legacy re-exec switch.
-pub(crate) const SCREEN_MODE_SWITCH_ENV: &str = "GROK_SCREEN_MODE_SWITCH";
+pub(crate) const SCREEN_MODE_SWITCH_ENV: &str = "GBX_GROK_SCREEN_MODE_SWITCH";
 
 pub(crate) fn exec_switch_forced() -> bool {
     std::env::var(SCREEN_MODE_SWITCH_ENV).is_ok_and(|v| v.trim().eq_ignore_ascii_case("exec"))
@@ -183,7 +183,8 @@ pub(crate) fn screen_mode_relaunch_resume_hint(session_id: &str, want_minimal: b
     } else {
         "--fullscreen"
     };
-    format!("{GROK_SCREEN_MODE_ENV}={mode} grok {flag} --resume {session_id}")
+    let cmd = super::resume_command_prefix();
+    format!("{GROK_SCREEN_MODE_ENV}={mode} {cmd} {flag} --resume {session_id}")
 }
 
 /// Replace the current process with a relaunch into the requested screen mode.

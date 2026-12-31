@@ -466,6 +466,10 @@ fn finish_theme_after_probe(requested_minimal: bool, effective_mode: ScreenMode)
 pub(crate) struct ExitInfo {
     pub session_id: String,
     pub minimal: bool,
+    /// Active model wire ID at exit time (if any), written to `GBX_EXIT_META_FILE`.
+    pub model: Option<String>,
+    /// Human-facing display name for the active model at exit time (if non-empty).
+    pub model_name: Option<String>,
     /// Session tail the user can take in at a glance; `Some` exactly when it should print.
     /// The decision whether to print lives at the sole construction site, `finish_run`.
     pub summary: Option<ExitSummary>,
@@ -913,7 +917,7 @@ pub async fn run(
         } => original_cwd.clone(),
         _ => None,
     };
-    let env_hunk_tracker_mode = std::env::var("GROK_HUNK_TRACKER").ok();
+    let env_hunk_tracker_mode = std::env::var("GBX_GROK_HUNK_TRACKER").ok();
     let config_hunk_tracker_mode = raw_config
         .get("ui")
         .and_then(|ui| ui.get("hunk_tracker_mode"))
@@ -1268,6 +1272,7 @@ pub async fn run(
             }
             if let Some(info) = run_result.exit_info
                 && terminal_reading
+                && !write_exit_meta_file(&info)
             {
                 let width = crossterm::terminal::size().map_or(80, |(cols, _)| cols as usize);
                 print_exit_resume_hint(&info, width, &mut io::stderr());
@@ -1277,6 +1282,98 @@ pub async fn run(
         Err(run_error) => Err(run_error),
     }
 }
+/// Env var specifying a JSON file where `gbx-runtime-gb` writes structured exit metadata
+/// so the parent `gbx` CLI renders a single unified exit summary instead of duplicate blocks.
+const EXIT_META_FILE_ENV: &str = "GBX_EXIT_META_FILE";
+
+/// Build the JSON payload written to `GBX_EXIT_META_FILE`.
+fn exit_meta_payload(info: &ExitInfo) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    map.insert(
+        "session_id".to_string(),
+        serde_json::Value::String(info.session_id.clone()),
+    );
+    map.insert("minimal".to_string(), serde_json::Value::Bool(info.minimal));
+    map.insert(
+        "title".to_string(),
+        serde_json::Value::String(
+            info.summary
+                .as_ref()
+                .map(|s| s.title.as_str())
+                .unwrap_or("")
+                .to_string(),
+        ),
+    );
+    map.insert(
+        "last_prompt".to_string(),
+        serde_json::Value::String(
+            info.summary
+                .as_ref()
+                .and_then(|s| s.last_prompt.as_deref())
+                .unwrap_or("")
+                .to_string(),
+        ),
+    );
+    map.insert(
+        "last_response".to_string(),
+        serde_json::Value::String(
+            info.summary
+                .as_ref()
+                .and_then(|s| s.last_response.as_deref())
+                .unwrap_or("")
+                .to_string(),
+        ),
+    );
+    if let Some(model) = info
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        map.insert(
+            "model".to_string(),
+            serde_json::Value::String(model.to_string()),
+        );
+    }
+    if let Some(model_name) = info
+        .model_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        map.insert(
+            "model_name".to_string(),
+            serde_json::Value::String(model_name.to_string()),
+        );
+    }
+    serde_json::Value::Object(map)
+}
+
+/// Write structured exit metadata to `GBX_EXIT_META_FILE` when configured by `gbx`.
+/// Returns `true` when parent `gbx` owns the exit output (suppressing stderr resume lines).
+fn write_exit_meta_file(info: &ExitInfo) -> bool {
+    let Some(path) = std::env::var_os(EXIT_META_FILE_ENV).filter(|p| !p.is_empty()) else {
+        return false;
+    };
+    let payload = exit_meta_payload(info);
+    if let Ok(bytes) = serde_json::to_vec(&payload)
+        && let Err(e) = std::fs::write(&path, bytes)
+    {
+        tracing::warn!(error = %e, "failed to write GBX_EXIT_META_FILE");
+        return false;
+    }
+    true
+}
+
+/// Command prefix printed in exit/relaunch resume hints (`GBX_RESUME_CMD`, defaulting to `"gbx"`).
+pub(crate) fn resume_command_prefix() -> String {
+    std::env::var("GBX_RESUME_CMD")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "gbx".to_string())
+}
+
 /// Plain-quit "Resume this session with…" lines (after terminal restore).
 /// Best-effort: closed-pane EIO/BrokenPipe must not panic (`panic = "abort"`).
 /// TODO: extend beyond --minimal by rebuilding resume argv from launch flags (see screen_mode_relaunch)
@@ -1297,11 +1394,12 @@ fn print_exit_resume_hint(info: &ExitInfo, max_width: usize, w: &mut impl Write)
         }
         let _ = writeln!(w);
     }
+    let cmd = resume_command_prefix();
     let _ = writeln!(w, "Resume this session with:");
     if info.minimal {
-        let _ = writeln!(w, "  grok --minimal --resume {}", info.session_id);
+        let _ = writeln!(w, "  {cmd} --minimal --resume {}", info.session_id);
     } else {
-        let _ = writeln!(w, "  grok --resume {}", info.session_id);
+        let _ = writeln!(w, "  {cmd} --resume {}", info.session_id);
     }
 }
 /// Screen-mode relaunch failure fallback (same quit tail as plain resume).
@@ -1715,10 +1813,10 @@ pub(crate) fn set_terminal_title(title: &str) {
 fn terminal_title_string(title: &str) -> String {
     let sanitized: String = title.chars().filter(|c| !c.is_control()).collect();
     if sanitized.is_empty() {
-        "grok".into()
+        "gbx".into()
     } else {
         let truncated: String = sanitized.chars().take(80 - 6).collect();
-        format!("{} - grok", truncated)
+        format!("{truncated} - gbx")
     }
 }
 #[cfg(test)]
@@ -1768,11 +1866,11 @@ mod tests {
     fn terminal_title_strips_control_characters() {
         assert_eq!(
             terminal_title_string("evil\x07\x1b]52;c;payload\x07title"),
-            "evil]52;c;payloadtitle - grok"
+            "evil]52;c;payloadtitle - gbx"
         );
-        assert_eq!(terminal_title_string("\x07\x1b\x00"), "grok");
-        assert_eq!(terminal_title_string(""), "grok");
-        assert_eq!(terminal_title_string("My chat"), "My chat - grok");
+        assert_eq!(terminal_title_string("\x07\x1b\x00"), "gbx");
+        assert_eq!(terminal_title_string(""), "gbx");
+        assert_eq!(terminal_title_string("My chat"), "My chat - gbx");
     }
     #[test]
     fn hunk_tracker_mode_nothing_set_is_none() {
@@ -2340,6 +2438,8 @@ mod tests {
         ExitInfo {
             session_id: session_id.to_string(),
             minimal,
+            model: None,
+            model_name: None,
             summary: None,
         }
     }
@@ -2349,7 +2449,7 @@ mod tests {
         print_exit_resume_hint(&bare_exit_info("sess-abc", false), 80, &mut buf);
         assert_eq!(
             String::from_utf8(buf).unwrap(),
-            "\nResume this session with:\n  grok --resume sess-abc\n"
+            "\nResume this session with:\n  gbx --resume sess-abc\n"
         );
     }
     #[test]
@@ -2358,7 +2458,7 @@ mod tests {
         print_exit_resume_hint(&bare_exit_info("sess-abc", true), 80, &mut buf);
         assert_eq!(
             String::from_utf8(buf).unwrap(),
-            "\nResume this session with:\n  grok --minimal --resume sess-abc\n"
+            "\nResume this session with:\n  gbx --minimal --resume sess-abc\n"
         );
     }
     #[test]
@@ -2366,6 +2466,8 @@ mod tests {
         let info = ExitInfo {
             session_id: "sess-abc".to_string(),
             minimal: false,
+            model: None,
+            model_name: None,
             summary: Some(ExitSummary {
                 title: "Fix flaky CI test".to_string(),
                 last_prompt: Some("make the suite deterministic".to_string()),
@@ -2383,7 +2485,7 @@ mod tests {
                 "  Pinned the seed; 200 consecutive green runs.\n",
                 "\n",
                 "Resume this session with:\n",
-                "  grok --resume sess-abc\n",
+                "  gbx --resume sess-abc\n",
             )
         );
     }
@@ -2392,6 +2494,8 @@ mod tests {
         let info = ExitInfo {
             session_id: "sess-abc".to_string(),
             minimal: false,
+            model: None,
+            model_name: None,
             summary: Some(ExitSummary {
                 title: "t".repeat(50),
                 last_prompt: Some("p".repeat(50)),
@@ -2404,7 +2508,7 @@ mod tests {
         assert!(out.contains(&format!("\n{}…\n", "t".repeat(19))));
         assert!(out.contains(&format!("\n> {}…\n", "p".repeat(17))));
         assert!(out.contains(&format!("\n  {}…\n", "r".repeat(17))));
-        assert!(out.contains("  grok --resume sess-abc\n"));
+        assert!(out.contains("  gbx --resume sess-abc\n"));
     }
     #[test]
     fn print_relaunch_failure_hint_writes_expected_lines() {
@@ -2457,5 +2561,21 @@ mod tests {
         print_exit_resume_hint(&full_exit_info("pipe-sid"), 80, &mut writer);
         print_relaunch_failure_hint(&"exec failed", "pipe-sid", false, &mut writer);
         print_leader_disabled_by_sandbox("strict", &mut writer);
+    }
+
+    #[test]
+    fn exit_meta_payload_includes_model_and_model_name_when_present() {
+        let bare = exit_meta_payload(&bare_exit_info("sess-1", false));
+        assert_eq!(bare["session_id"], "sess-1");
+        assert!(bare.get("model").is_none());
+        assert!(bare.get("model_name").is_none());
+
+        let with_model = exit_meta_payload(&ExitInfo {
+            model: Some("dfmodel".to_string()),
+            model_name: Some("DeepSeek-V4-Flash".to_string()),
+            ..bare_exit_info("sess-2", false)
+        });
+        assert_eq!(with_model["model"], "dfmodel");
+        assert_eq!(with_model["model_name"], "DeepSeek-V4-Flash");
     }
 }

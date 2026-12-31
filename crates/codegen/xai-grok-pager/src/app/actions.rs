@@ -678,6 +678,15 @@ pub enum Action {
     ShowUsage,
     /// `/usage manage`: open consumer billing (a no-op when billing is hidden).
     ManageBilling,
+    /// `/provider`: list configured `gbx` providers from the loopback control gateway.
+    ListProviders,
+    /// `/provider <name> [model] [effort] [--save]`: hot-switch the active `gbx` provider.
+    SwitchProvider {
+        name: String,
+        model: Option<String>,
+        effort: Option<String>,
+        persist: bool,
+    },
     /// Commit a read-only list of the queued prompts as a system block (`/queue`).
     /// This is what minimal mode uses in place of the `QueuePane`.
     ShowQueue,
@@ -2212,6 +2221,19 @@ pub enum Effect {
         /// Usage-modal fetch generation; echoed back on the task result.
         nonce: u64,
     },
+    /// Fetch configured providers from `gbx` (`GET /gbx/v1/providers`).
+    ListProviders { agent_id: Option<AgentId> },
+    /// Silently prefetch configured providers to populate the `/provider` autocomplete picker.
+    PrefetchProviders,
+    /// Hot-switch active provider in `gbx` (`POST /gbx/v1/provider/switch`) and reload agent models.
+    SwitchProvider {
+        agent_id: Option<AgentId>,
+        session_id: Option<acp::SessionId>,
+        name: String,
+        model: Option<String>,
+        effort: Option<String>,
+        persist: bool,
+    },
     /// Re-fetch remote settings to check subscription gate.
     RefreshGate,
     /// Spawn a debounce sleep task for shell suggestions.
@@ -3170,6 +3192,25 @@ pub enum TaskResult {
         error: String,
         /// Usage-modal fetch generation (`0` means a background refresh).
         nonce: u64,
+    },
+    /// Configured `gbx` providers listed via `GET /gbx/v1/providers`.
+    ProvidersListed {
+        agent_id: Option<AgentId>,
+        result: Result<xai_grok_shell::gbx_control::ProvidersResponse, String>,
+    },
+    /// Silent prefetch finished; cache is updated inside `gbx_control`.
+    ProvidersPrefetched,
+    /// Active `gbx` provider switched via `POST /gbx/v1/provider/switch` and models reloaded.
+    ProviderSwitched {
+        agent_id: Option<AgentId>,
+        session_id: Option<acp::SessionId>,
+        result: Result<
+            (
+                xai_grok_shell::gbx_control::SwitchProviderResponse,
+                Option<acp::SessionModelState>,
+            ),
+            String,
+        >,
     },
     GateRefreshed {
         settings: Option<xai_grok_shell::util::config::RemoteSettings>,

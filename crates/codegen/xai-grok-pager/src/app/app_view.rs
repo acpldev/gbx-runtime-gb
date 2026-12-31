@@ -437,7 +437,7 @@ pub const ESC_DOUBLE_PRESS_TEST_MS: u64 = 60_000;
 pub(crate) fn esc_double_press_ttl() -> Duration {
     use std::sync::OnceLock;
     static TTL: OnceLock<Duration> = OnceLock::new();
-    *TTL.get_or_init(|| parse_esc_ttl(std::env::var("GROK_ESC_DOUBLE_PRESS_MS").ok()))
+    *TTL.get_or_init(|| parse_esc_ttl(std::env::var("GBX_GROK_ESC_DOUBLE_PRESS_MS").ok()))
 }
 /// Extracted pure (no `OnceLock`) so the bounds are unit-testable: zero or garbage falls back to the default, oversized clamps.
 fn parse_esc_ttl(raw: Option<String>) -> Duration {
@@ -1283,7 +1283,8 @@ impl AppView {
                 .subscription_tier
                 .as_deref()
                 .is_some_and(is_api_key_label);
-        self.usage_visible = self.team_name.is_none() && self.consumer_account();
+        self.usage_visible = xai_grok_shell::gbx_control::is_configured()
+            || (self.team_name.is_none() && self.consumer_account());
         self.sync_billing_surface_to_agents();
         self.apply_tier_restrictions();
         if self.is_api_key_auth {
@@ -4466,8 +4467,18 @@ impl AppView {
                                 auto_topup: self.auto_topup.as_ref(),
                                 usage_visible: self.usage_visible,
                                 is_api_key_auth: self.is_api_key_auth,
-                                changelog_bullets: &self.changelog_bullets,
-                                changelog_has_full_notes: self.changelog_markdown.is_some(),
+                                changelog_bullets: if self
+                                    .distribution
+                                    .allows(xai_grok_config::Capability::RemoteFetch)
+                                {
+                                    &self.changelog_bullets
+                                } else {
+                                    &[]
+                                },
+                                changelog_has_full_notes: self
+                                    .distribution
+                                    .allows(xai_grok_config::Capability::RemoteFetch)
+                                    && self.changelog_markdown.is_some(),
                                 welcome_announcement_expanded: self.welcome_announcement.expanded,
                                 upgrade_cta: hero_cta.map(|(_owner, label, _)| label),
                                 privacy_banner,
