@@ -913,9 +913,12 @@ impl MvpAgent {
             session_started_at.elapsed(),
             false,
         );
+        self.ensure_gbx_providers_cached().await;
+        let modes = self.session_mode_state(Some(&session_id));
         let config_options = self.acp_config_options(Some(&session_id), &models);
         self.report_setup_phase(SessionSetupPhase::ResponseReady);
         Ok(acp::NewSessionResponse::new(session_id)
+            .modes(Some(modes))
             .models(Some(models))
             .config_options(Some(config_options))
             .meta(meta.as_object().cloned()))
@@ -1378,8 +1381,11 @@ impl MvpAgent {
             .build_attach_response_meta(&session_id, &summary, persist_data, code_restore_info)
             .await;
         xai_grok_telemetry::unified_log::info("session loaded", Some(session_id.0.as_ref()), None);
+        self.ensure_gbx_providers_cached().await;
+        let modes = self.session_mode_state(Some(&session_id));
         let config_options = self.acp_config_options(Some(&session_id), &model_state);
         let response = acp::LoadSessionResponse::new()
+            .modes(Some(modes))
             .models(Some(model_state))
             .config_options(Some(config_options))
             .meta(response_meta.as_object().cloned());

@@ -549,3 +549,92 @@ fn subagent_does_not_set_classifier_project_instructions() {
 
     assert!(!should_set_classifier_project_instructions(true, None));
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn acp_four_mode_transitions_update_permissions_and_emit_updates() {
+    use crate::session::plan_mode::PlanModeState;
+
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let (gateway_tx, _grx) =
+                tokio::sync::mpsc::unbounded_channel::<xai_acp_lib::AcpClientMessage>();
+            let (persistence_tx, _prx) = tokio::sync::mpsc::unbounded_channel::<PersistenceMsg>();
+            let (mut actor, mut event_rx) =
+                super::support::create_test_actor_ex(0, 256_000, 85, gateway_tx, persistence_tx)
+                    .await;
+            install_real_permissions(&mut actor);
+
+            let drain_modes = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<
+                crate::session::replay_events::SessionEvent,
+            >| {
+                let mut out = Vec::new();
+                while let Ok(crate::session::replay_events::SessionEvent::Notification(n)) =
+                    rx.try_recv()
+                {
+                    if let crate::session::replay_events::SessionNotification::Acp(acp_n) = n
+                        && let acp::SessionUpdate::CurrentModeUpdate(u) = acp_n.update
+                    {
+                        out.push(u.current_mode_id.0.to_string());
+                    }
+                }
+                out
+            };
+
+            // 1. default -> auto
+            let eff = actor
+                .handle_acp_session_mode(acp::SessionModeId::new("auto"), true)
+                .await;
+            assert_eq!(eff.0.as_ref(), "auto");
+            assert!(actor.permissions.is_auto_mode());
+            assert!(!actor.permissions.is_yolo_mode());
+            assert_eq!(actor.plan_mode.lock().state(), PlanModeState::Inactive);
+            assert_eq!(drain_modes(&mut event_rx), vec!["auto"]);
+
+            // 2. auto -> plan
+            let eff = actor
+                .handle_acp_session_mode(acp::SessionModeId::new("plan"), true)
+                .await;
+            assert_eq!(eff.0.as_ref(), "plan");
+            assert_eq!(actor.plan_mode.lock().state(), PlanModeState::Pending);
+            assert_eq!(drain_modes(&mut event_rx), vec!["plan"]);
+
+            // 3. plan -> bypassPermissions (YOLO)
+            let eff = actor
+                .handle_acp_session_mode(acp::SessionModeId::new("bypassPermissions"), true)
+                .await;
+            assert_eq!(eff.0.as_ref(), "bypassPermissions");
+            assert!(actor.permissions.is_yolo_mode());
+            assert!(!actor.permissions.is_auto_mode());
+            assert_eq!(actor.plan_mode.lock().state(), PlanModeState::Inactive);
+            assert_eq!(drain_modes(&mut event_rx), vec!["bypassPermissions"]);
+
+            // 4. bypassPermissions -> default (asks again)
+            let eff = actor
+                .handle_acp_session_mode(acp::SessionModeId::new("default"), true)
+                .await;
+            assert_eq!(eff.0.as_ref(), "default");
+            assert!(!actor.permissions.is_yolo_mode());
+            assert!(!actor.permissions.is_auto_mode());
+            assert_eq!(actor.plan_mode.lock().state(), PlanModeState::Inactive);
+            assert_eq!(drain_modes(&mut event_rx), vec!["default"]);
+
+            // 5. bypassPermissions -> plan -> default (must NOT revert to YOLO for ACP clients)
+            let _ = actor
+                .handle_acp_session_mode(acp::SessionModeId::new("bypassPermissions"), true)
+                .await;
+            let _ = actor
+                .handle_acp_session_mode(acp::SessionModeId::new("plan"), true)
+                .await;
+            let _ = drain_modes(&mut event_rx);
+            let eff = actor
+                .handle_acp_session_mode(acp::SessionModeId::new("default"), true)
+                .await;
+            assert_eq!(eff.0.as_ref(), "default");
+            assert!(!actor.permissions.is_yolo_mode());
+            assert!(!actor.permissions.is_auto_mode());
+            assert_eq!(actor.plan_mode.lock().state(), PlanModeState::Inactive);
+            assert_eq!(drain_modes(&mut event_rx), vec!["default"]);
+        })
+        .await;
+}

@@ -2,7 +2,9 @@ use agent_client_protocol::{self as acp};
 
 use crate::agent::handlers::model_switch::{self, ConfigNotice};
 use crate::agent::mvp_agent::MvpAgent;
-use crate::agent::session_config::{CONFIG_ID_MODEL, CONFIG_ID_REASONING_EFFORT};
+use crate::agent::session_config::{
+    CONFIG_ID_MODE, CONFIG_ID_MODEL, CONFIG_ID_PROVIDER, CONFIG_ID_REASONING_EFFORT,
+};
 
 pub(crate) async fn apply(
     agent: &MvpAgent,
@@ -16,6 +18,25 @@ pub(crate) async fn apply(
     } = args;
 
     match config_id.0.as_ref() {
+        CONFIG_ID_MODE => {
+            let value_id = value
+                .as_value_id()
+                .ok_or_else(|| acp::Error::invalid_params().data("mode requires a string value"))?;
+            agent
+                .set_session_mode_inner(acp::SetSessionModeRequest::new(
+                    session_id.clone(),
+                    acp::SessionModeId::new(value_id.0.clone()),
+                ))
+                .await?;
+        }
+        CONFIG_ID_PROVIDER => {
+            let value_id = value.as_value_id().ok_or_else(|| {
+                acp::Error::invalid_params().data("provider requires a string value")
+            })?;
+            agent
+                .switch_gbx_provider_for_session(&session_id, value_id.0.as_ref())
+                .await?;
+        }
         CONFIG_ID_MODEL => {
             let value_id = value.as_value_id().ok_or_else(|| {
                 acp::Error::invalid_params().data("model requires a string value")

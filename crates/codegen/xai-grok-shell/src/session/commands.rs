@@ -467,6 +467,14 @@ pub enum SessionCommand {
         session_mode: acp::SessionModeId,
         responds_to: oneshot::Sender<()>,
     },
+    /// Native ACP `session/set_mode` supporting all 4 standard ACP modes
+    /// (`default`, `auto`, `plan`, `bypassPermissions`) with live permission policy updates.
+    /// Returns the actual effective mode id after any managed-policy clamping.
+    SetAcpSessionMode {
+        session_mode: acp::SessionModeId,
+        sync_permissions: bool,
+        responds_to: oneshot::Sender<acp::SessionModeId>,
+    },
     SetSessionModel {
         switch: SessionModelSwitch,
         responds_to: oneshot::Sender<Result<acp::ModelId, acp::Error>>,

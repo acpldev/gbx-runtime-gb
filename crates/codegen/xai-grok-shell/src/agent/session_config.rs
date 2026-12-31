@@ -12,8 +12,153 @@ pub(crate) const SELECTABLE_REASONING_EFFORTS: [ReasoningEffort; 5] = [
     ReasoningEffort::Xhigh,
 ];
 
+pub(crate) const CONFIG_ID_MODE: &str = "mode";
+pub(crate) const CONFIG_ID_PROVIDER: &str = "provider";
 pub(crate) const CONFIG_ID_MODEL: &str = "model";
 pub(crate) const CONFIG_ID_REASONING_EFFORT: &str = "reasoning_effort";
+
+pub(crate) const ACP_MODE_DEFAULT: &str = "default";
+pub(crate) const ACP_MODE_AUTO: &str = "auto";
+pub(crate) const ACP_MODE_PLAN: &str = "plan";
+pub(crate) const ACP_MODE_BYPASS_PERMISSIONS: &str = "bypassPermissions";
+
+/// Standard ACP permission/session modes advertised natively on `session/new` and `session/load`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StandardAcpMode {
+    Default,
+    Auto,
+    Plan,
+    BypassPermissions,
+}
+
+impl StandardAcpMode {
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "default" | "normal" => Some(Self::Default),
+            "auto" | "auto-edit" | "auto_edit" | "autoedit" | "acceptedits" | "accept-edits"
+            | "accept_edits" => Some(Self::Auto),
+            "plan" => Some(Self::Plan),
+            "bypasspermissions" | "bypass_permissions" | "bypass-permissions" | "bypass"
+            | "yolo" | "always-approve" | "always_approve" | "alwaysapprove" => {
+                Some(Self::BypassPermissions)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_id(self) -> &'static str {
+        match self {
+            Self::Default => ACP_MODE_DEFAULT,
+            Self::Auto => ACP_MODE_AUTO,
+            Self::Plan => ACP_MODE_PLAN,
+            Self::BypassPermissions => ACP_MODE_BYPASS_PERMISSIONS,
+        }
+    }
+}
+
+const STANDARD_ACP_MODES: [(&str, &str, &str); 4] = [
+    (
+        ACP_MODE_DEFAULT,
+        "Default mode",
+        "Ask before edits and shell commands",
+    ),
+    (
+        ACP_MODE_AUTO,
+        "Auto Edit",
+        "Automatically approve file edits while asking for shell commands",
+    ),
+    (
+        ACP_MODE_PLAN,
+        "Plan",
+        "Read-only planning mode until you approve",
+    ),
+    (
+        ACP_MODE_BYPASS_PERMISSIONS,
+        "YOLO",
+        "Automatically approve all tool calls",
+    ),
+];
+
+/// Build the standard 4-mode ACP `SessionModeState` (`default`, `auto`, `plan`, `bypassPermissions`).
+pub(crate) fn build_standard_acp_modes(current_mode_id: &str) -> acp::SessionModeState {
+    let available_modes = STANDARD_ACP_MODES
+        .iter()
+        .map(|(id, name, desc)| acp::SessionMode::new(*id, *name).description(*desc))
+        .collect();
+    acp::SessionModeState::new(current_mode_id.to_owned(), available_modes)
+}
+
+/// Build the ACP `mode` `SessionConfigOption` mirroring the 4 standard ACP modes.
+pub(crate) fn build_mode_config_option(current_mode_id: &str) -> acp::SessionConfigOption {
+    let values: Vec<acp::SessionConfigSelectOption> = STANDARD_ACP_MODES
+        .iter()
+        .map(|(id, name, desc)| acp::SessionConfigSelectOption::new(*id, *name).description(*desc))
+        .collect();
+    acp::SessionConfigOption::select(
+        CONFIG_ID_MODE,
+        "Session Mode",
+        current_mode_id.to_owned(),
+        values,
+    )
+    .description("Controls how the agent requests permission before edits and tool execution")
+    .category(acp::SessionConfigOptionCategory::Mode)
+}
+
+/// Build the ACP `provider` `SessionConfigOption` from a `gbx_control::ProvidersResponse`.
+/// Returns `None` when no providers are available.
+pub(crate) fn build_provider_config_option(
+    resp: &crate::gbx_control::ProvidersResponse,
+) -> Option<acp::SessionConfigOption> {
+    if resp.providers.is_empty() {
+        return None;
+    }
+    let values: Vec<acp::SessionConfigSelectOption> = resp
+        .providers
+        .iter()
+        .map(|provider| {
+            let mut detail = Vec::new();
+            if !provider.protocol.trim().is_empty() {
+                detail.push(provider.protocol.trim().to_string());
+            }
+            if !provider.plan.trim().is_empty() {
+                detail.push(provider.plan.trim().to_string());
+            }
+            if !provider.default_model.trim().is_empty() {
+                let raw = provider.default_model.trim();
+                let display_default = provider
+                    .model_options
+                    .iter()
+                    .find(|m| m.id.eq_ignore_ascii_case(raw))
+                    .map(|m| m.name.trim())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(raw);
+                detail.push(format!("default: {display_default}"));
+            }
+            let mut opt =
+                acp::SessionConfigSelectOption::new(provider.name.clone(), provider.name.clone());
+            if !detail.is_empty() {
+                opt = opt.description(detail.join(" · "));
+            }
+            opt
+        })
+        .collect();
+
+    let current_value = if !resp.active.trim().is_empty() {
+        resp.active.trim().to_string()
+    } else if let Some(active) = resp.providers.iter().find(|p| p.active) {
+        active.name.clone()
+    } else {
+        resp.providers[0].name.clone()
+    };
+
+    Some(
+        acp::SessionConfigOption::select(CONFIG_ID_PROVIDER, "Provider", current_value, values)
+            .description("Switch active gbx provider without restarting the session")
+            .category(acp::SessionConfigOptionCategory::Other(
+                CONFIG_ID_PROVIDER.to_string(),
+            )),
+    )
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -176,6 +321,34 @@ pub(crate) fn build_acp_config_options(
         );
     }
 
+    options
+}
+
+/// Build the full ACP `SessionConfigOption` list including standard `mode`, optional `provider`
+/// (when `gbx_control` is configured), `model`, and `reasoning_effort`.
+pub(crate) fn build_acp_config_options_full(
+    current_mode_id: Option<&str>,
+    providers: Option<&crate::gbx_control::ProvidersResponse>,
+    available_models: &[acp::ModelInfo],
+    current_model_id: &acp::ModelId,
+    effort_options: &[ReasoningEffortOption],
+    current_effort: Option<ReasoningEffort>,
+) -> Vec<acp::SessionConfigOption> {
+    let mut options = Vec::new();
+    if let Some(mode_id) = current_mode_id {
+        options.push(build_mode_config_option(mode_id));
+    }
+    if let Some(providers) = providers
+        && let Some(provider_opt) = build_provider_config_option(providers)
+    {
+        options.push(provider_opt);
+    }
+    options.extend(build_acp_config_options(
+        available_models,
+        current_model_id,
+        effort_options,
+        current_effort,
+    ));
     options
 }
 
@@ -382,5 +555,99 @@ mod tests {
             }
             _ => panic!("model must be a select"),
         }
+    }
+
+    #[test]
+    fn standard_acp_modes_cover_all_four_modes_and_parse_aliases() {
+        let state = build_standard_acp_modes(ACP_MODE_AUTO);
+        assert_eq!(state.current_mode_id.0.as_ref(), "auto");
+        let ids: Vec<&str> = state
+            .available_modes
+            .iter()
+            .map(|m| m.id.0.as_ref())
+            .collect();
+        assert_eq!(ids, vec!["default", "auto", "plan", "bypassPermissions"]);
+
+        assert_eq!(
+            StandardAcpMode::parse("default"),
+            Some(StandardAcpMode::Default)
+        );
+        assert_eq!(StandardAcpMode::parse("auto"), Some(StandardAcpMode::Auto));
+        assert_eq!(
+            StandardAcpMode::parse("acceptEdits"),
+            Some(StandardAcpMode::Auto)
+        );
+        assert_eq!(StandardAcpMode::parse("plan"), Some(StandardAcpMode::Plan));
+        assert_eq!(
+            StandardAcpMode::parse("bypassPermissions"),
+            Some(StandardAcpMode::BypassPermissions)
+        );
+        assert_eq!(
+            StandardAcpMode::parse("yolo"),
+            Some(StandardAcpMode::BypassPermissions)
+        );
+        assert_eq!(StandardAcpMode::parse("browser_use"), None);
+    }
+
+    #[test]
+    fn provider_config_option_formats_hints_and_tracks_active_provider() {
+        let resp = crate::gbx_control::ProvidersResponse {
+            active: "qoder".to_string(),
+            providers: vec![
+                crate::gbx_control::ProviderSummary {
+                    name: "claude".to_string(),
+                    kind: "oauth".to_string(),
+                    protocol: "Anthropic".to_string(),
+                    plan: "Claude Max".to_string(),
+                    default_model: "claude-sonnet-4-6".to_string(),
+                    models: vec!["claude-sonnet-4-6".to_string()],
+                    model_options: vec![],
+                    effort_level: "high".to_string(),
+                    active: false,
+                },
+                crate::gbx_control::ProviderSummary {
+                    name: "qoder".to_string(),
+                    kind: "oauth".to_string(),
+                    protocol: "OpenAI".to_string(),
+                    plan: "Team Plan".to_string(),
+                    default_model: "dfmodel".to_string(),
+                    models: vec!["dfmodel".to_string()],
+                    model_options: vec![crate::gbx_control::ModelOption {
+                        id: "dfmodel".to_string(),
+                        name: "DeepSeek-V4-Flash".to_string(),
+                        ..Default::default()
+                    }],
+                    effort_level: String::new(),
+                    active: true,
+                },
+            ],
+        };
+
+        let opt = build_provider_config_option(&resp).expect("provider option expected");
+        assert_eq!(opt.id.0.as_ref(), CONFIG_ID_PROVIDER);
+        assert_eq!(opt.name, "Provider");
+        match &opt.kind {
+            acp::SessionConfigKind::Select(select) => {
+                assert_eq!(select.current_value.0.as_ref(), "qoder");
+                let acp::SessionConfigSelectOptions::Ungrouped(items) = &select.options else {
+                    panic!("expected ungrouped provider options");
+                };
+                assert_eq!(items.len(), 2);
+                assert_eq!(items[0].value.0.as_ref(), "claude");
+                assert_eq!(
+                    items[0].description.as_deref(),
+                    Some("Anthropic · Claude Max · default: claude-sonnet-4-6")
+                );
+                assert_eq!(items[1].value.0.as_ref(), "qoder");
+                assert_eq!(
+                    items[1].description.as_deref(),
+                    Some("OpenAI · Team Plan · default: DeepSeek-V4-Flash")
+                );
+            }
+            _ => panic!("provider must be a select"),
+        }
+
+        let empty = crate::gbx_control::ProvidersResponse::default();
+        assert!(build_provider_config_option(&empty).is_none());
     }
 }

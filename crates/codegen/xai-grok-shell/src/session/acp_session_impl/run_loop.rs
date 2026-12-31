@@ -836,6 +836,19 @@ pub(super) async fn run_session(
                             session.handle_session_mode(session_mode).await;
                             let _ = responds_to.send(());
                         }
+                        SessionCommand::SetAcpSessionMode {
+                            session_mode,
+                            sync_permissions,
+                            responds_to,
+                        } => {
+                            let effective = session
+                                .handle_acp_session_mode(session_mode, sync_permissions)
+                                .await;
+                            if session.permissions.is_auto_mode() {
+                                session.wire_permission_auto_llm_classifier().await;
+                            }
+                            let _ = responds_to.send(effective);
+                        }
                         SessionCommand::SetSessionModel { switch, responds_to } => {
                             let updated_model_id = session.handle_set_session_model(switch).await;
                             let _ = responds_to.send(updated_model_id);

@@ -42,7 +42,108 @@ impl SessionActor {
         false
     }
     pub(super) async fn handle_session_mode(&self, session_mode_id: acp::SessionModeId) {
+        let _ = self.handle_acp_session_mode(session_mode_id, false).await;
+    }
+
+    /// Apply a session mode transition live. When `sync_permissions` is `true` (standard ACP
+    /// clients like IDEs / WebUI / `gbx acp`), switching between `default`, `auto`, `plan`,
+    /// and `bypassPermissions` updates the session's live permission manager atomically without
+    /// restarting the worker. When `sync_permissions` is `false` (the internal TUI pager, which
+    /// toggles permission modes orthogonally via `x.ai/yolo_mode_changed`), `plan` <-> `default`
+    /// transitions leave existing auto/yolo permission settings untouched.
+    pub(super) async fn handle_acp_session_mode(
+        &self,
+        session_mode_id: acp::SessionModeId,
+        sync_permissions: bool,
+    ) -> acp::SessionModeId {
+        use crate::agent::session_config::{
+            ACP_MODE_AUTO, ACP_MODE_BYPASS_PERMISSIONS, ACP_MODE_DEFAULT, ACP_MODE_PLAN,
+            StandardAcpMode,
+        };
         use xai_grok_tools::types::SessionMode;
+
+        match StandardAcpMode::parse(session_mode_id.0.as_ref()) {
+            Some(StandardAcpMode::BypassPermissions) => {
+                *self.current_prompt_mode.lock() = PromptMode::Agent;
+                let was_plan = self.exit_plan_mode_silently().await;
+                let was_yolo = self.permissions.is_yolo_mode();
+                let was_auto = self.permissions.is_auto_mode();
+                self.permissions.set_auto_mode(false);
+                self.permissions.set_llm_side_query_wired(false);
+                self.permissions.set_yolo_mode(true);
+                let actual_yolo = self.permissions.is_yolo_mode();
+                let effective = if actual_yolo {
+                    ACP_MODE_BYPASS_PERMISSIONS
+                } else {
+                    ACP_MODE_DEFAULT
+                };
+                if was_plan || was_auto || was_yolo != actual_yolo {
+                    self.enqueue_current_mode_update(acp::SessionModeId::new(effective));
+                }
+                tracing::info!(
+                    session_id = %self.session_info.id.0,
+                    requested = %session_mode_id.0,
+                    effective,
+                    "ACP session mode set to bypassPermissions"
+                );
+                return acp::SessionModeId::new(effective);
+            }
+            Some(StandardAcpMode::Auto) => {
+                *self.current_prompt_mode.lock() = PromptMode::Agent;
+                let was_plan = self.exit_plan_mode_silently().await;
+                let was_yolo = self.permissions.is_yolo_mode();
+                let was_auto = self.permissions.is_auto_mode();
+                self.permissions.set_yolo_mode(false);
+                let enabled = crate::util::config::auto_permission_mode_enabled_from_disk();
+                self.permissions.set_auto_mode(enabled);
+                if !enabled {
+                    self.permissions.set_llm_side_query_wired(false);
+                }
+                let actual_auto = enabled && self.permissions.is_auto_mode();
+                let effective = if actual_auto {
+                    ACP_MODE_AUTO
+                } else {
+                    ACP_MODE_DEFAULT
+                };
+                if was_plan || was_yolo || was_auto != actual_auto {
+                    self.enqueue_current_mode_update(acp::SessionModeId::new(effective));
+                }
+                tracing::info!(
+                    session_id = %self.session_info.id.0,
+                    requested = %session_mode_id.0,
+                    effective,
+                    "ACP session mode set to auto"
+                );
+                return acp::SessionModeId::new(effective);
+            }
+            Some(StandardAcpMode::Default) if sync_permissions => {
+                *self.current_prompt_mode.lock() = PromptMode::Agent;
+                let was_plan = self.exit_plan_mode_silently().await;
+                let was_yolo = self.permissions.is_yolo_mode();
+                let was_auto = self.permissions.is_auto_mode();
+                self.permissions.set_yolo_mode(false);
+                self.permissions.set_auto_mode(false);
+                self.permissions.set_llm_side_query_wired(false);
+                if was_plan || was_yolo || was_auto {
+                    self.enqueue_current_mode_update(acp::SessionModeId::new(ACP_MODE_DEFAULT));
+                }
+                tracing::info!(
+                    session_id = %self.session_info.id.0,
+                    was_plan,
+                    was_yolo,
+                    was_auto,
+                    "ACP session mode set to default"
+                );
+                return acp::SessionModeId::new(ACP_MODE_DEFAULT);
+            }
+            Some(StandardAcpMode::Plan) => {
+                // Fall through to the existing plan-mode branch below.
+            }
+            Some(StandardAcpMode::Default) | None => {
+                // Fall through to the existing default / custom-agent branch below.
+            }
+        }
+
         let prompt_mode = prompt_mode_from_session_mode_id(&session_mode_id);
         *self.current_prompt_mode.lock() = prompt_mode;
         let mode = SessionMode::from_id(session_mode_id.0.as_ref());
@@ -91,7 +192,7 @@ impl SessionActor {
                     enabled = true,
                 );
             }
-            return;
+            return acp::SessionModeId::new(ACP_MODE_PLAN);
         }
         let was_plan = {
             let tracker = self.plan_mode.lock();
@@ -159,6 +260,20 @@ impl SessionActor {
             }
             self.chat_state_handle.replace_conversation(conversation);
         }
+        session_mode_id
+    }
+
+    async fn exit_plan_mode_silently(&self) -> bool {
+        let was_plan = {
+            let tracker = self.plan_mode.lock();
+            tracker.state() != crate::session::plan_mode::PlanModeState::Inactive
+        };
+        if was_plan {
+            let turn_in_flight = self.state.lock().await.running_task.is_some();
+            self.plan_mode.lock().user_exit(turn_in_flight);
+            self.persist_plan_mode_state();
+        }
+        was_plan
     }
     /// Only a real user turn declares a mode.
     /// Reconciling one would end plan mode just by waking the session.

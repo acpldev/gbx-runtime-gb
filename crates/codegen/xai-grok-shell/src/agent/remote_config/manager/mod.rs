@@ -381,6 +381,63 @@ impl ModelsManager {
         self.notify_models_updated();
     }
 
+    /// Reload the live model catalog after `gbx` switches the backing provider on the
+    /// loopback gateway. Updates `models.default` and `models.allowed_models`, drops
+    /// the prior provider's disk cache, fetches `/v1/models` from the gateway, selects
+    /// the new provider's default model, and notifies connected pager views.
+    pub(crate) async fn refresh_for_provider_switch(
+        &self,
+        default_model: Option<String>,
+        allowed_models: Option<Vec<String>>,
+    ) -> acp::SessionModelState {
+        self.inner.cache.invalidate();
+        let cfg = {
+            let mut cfg = self.inner.cfg.write();
+            cfg.models.default = default_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            cfg.models.allowed_models = allowed_models.and_then(|list| {
+                let cleaned: Vec<String> = list
+                    .into_iter()
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if cleaned.is_empty() {
+                    None
+                } else {
+                    Some(cleaned)
+                }
+            });
+            cfg.clone()
+        };
+        {
+            let mut cat = self.inner.catalog.write();
+            cat.generation += 1;
+            cat.etag = None;
+            cat.prefetched = None;
+            cat.has_fetched_real_catalog = false;
+        }
+        self.inner
+            .user_selected_model
+            .store(false, Ordering::Relaxed);
+        *self.inner.current_reasoning_effort.write() = None;
+
+        self.fetch_and_apply_inner(true).await;
+
+        let needs_rebuild = !self.inner.catalog.read().has_fetched_real_catalog;
+        if needs_rebuild {
+            self.rebuild(&cfg, None);
+        }
+        self.reselect_default_model(&cfg);
+        self.notify_models_updated();
+
+        let available = self.available();
+        let current = self.current_model_id();
+        acp::SessionModelState::new(current, available.values().cloned().collect())
+    }
+
     pub fn models(&self) -> IndexMap<String, ModelEntry> {
         self.inner.catalog.read().models.clone()
     }

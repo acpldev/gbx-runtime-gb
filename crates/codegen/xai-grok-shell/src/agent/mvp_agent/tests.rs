@@ -672,9 +672,9 @@ async fn upload_harness_trace_turns_build_per_turn_manifest() {
 #[test]
 #[serial_test::serial]
 fn resolve_agent_definition_defaults_to_grok_build() {
-    let prev = std::env::var("GROK_AGENT").ok();
+    let prev = std::env::var("GBX_GROK_AGENT").ok();
     unsafe {
-        std::env::remove_var("GROK_AGENT");
+        std::env::remove_var("GBX_GROK_AGENT");
     }
     let tmp = tempfile::tempdir().unwrap();
     let def = MvpAgent::resolve_agent_definition(
@@ -686,16 +686,16 @@ fn resolve_agent_definition_defaults_to_grok_build() {
     );
     assert_eq!(def.name, config::DEFAULT_AGENT_TYPE);
     if let Some(v) = prev {
-        unsafe { std::env::set_var("GROK_AGENT", v) }
+        unsafe { std::env::set_var("GBX_GROK_AGENT", v) }
     }
 }
 /// When model_agent_type = Some("codex"), the codex agent is selected even though the default chain would return grok-build.
 #[test]
 #[serial_test::serial]
 fn resolve_agent_definition_model_agent_type_overrides_default() {
-    let prev = std::env::var("GROK_AGENT").ok();
+    let prev = std::env::var("GBX_GROK_AGENT").ok();
     unsafe {
-        std::env::remove_var("GROK_AGENT");
+        std::env::remove_var("GBX_GROK_AGENT");
     }
     let tmp = tempfile::tempdir().unwrap();
     let def = MvpAgent::resolve_agent_definition(
@@ -707,7 +707,7 @@ fn resolve_agent_definition_model_agent_type_overrides_default() {
     );
     assert_eq!(def.name, "codex");
     if let Some(v) = prev {
-        unsafe { std::env::set_var("GROK_AGENT", v) }
+        unsafe { std::env::set_var("GBX_GROK_AGENT", v) }
     }
 }
 /// When model_agent_type is None, the chain-resolved default agent is NOT overridden.
@@ -715,9 +715,9 @@ fn resolve_agent_definition_model_agent_type_overrides_default() {
 #[test]
 #[serial_test::serial]
 fn resolve_agent_definition_none_agent_type_does_not_override() {
-    let prev = std::env::var("GROK_AGENT").ok();
+    let prev = std::env::var("GBX_GROK_AGENT").ok();
     unsafe {
-        std::env::remove_var("GROK_AGENT");
+        std::env::remove_var("GBX_GROK_AGENT");
     }
     let tmp = tempfile::tempdir().unwrap();
     let def = MvpAgent::resolve_agent_definition(
@@ -729,16 +729,16 @@ fn resolve_agent_definition_none_agent_type_does_not_override() {
     );
     assert_eq!(def.name, config::DEFAULT_AGENT_TYPE);
     if let Some(v) = prev {
-        unsafe { std::env::set_var("GROK_AGENT", v) }
+        unsafe { std::env::set_var("GBX_GROK_AGENT", v) }
     }
 }
 /// Regression for the web-client devbox bug: an ACP profile must win when the model's `agent_type` is the default value.
 #[test]
 #[serial_test::serial]
 fn resolve_agent_definition_acp_profile_wins_when_model_agent_type_is_default() {
-    let prev = std::env::var("GROK_AGENT").ok();
+    let prev = std::env::var("GBX_GROK_AGENT").ok();
     unsafe {
-        std::env::remove_var("GROK_AGENT");
+        std::env::remove_var("GBX_GROK_AGENT");
     }
     let tmp = tempfile::tempdir().unwrap();
     let acp_profile = xai_grok_agent::AgentDefinition::from_json(&serde_json::json!(
@@ -759,7 +759,7 @@ fn resolve_agent_definition_acp_profile_wins_when_model_agent_type_is_default() 
         "ACP _meta.agentProfile must win when model_agent_type is the default value"
     );
     if let Some(v) = prev {
-        unsafe { std::env::set_var("GROK_AGENT", v) }
+        unsafe { std::env::set_var("GBX_GROK_AGENT", v) }
     }
 }
 /// Regression: `DEFAULT_AGENT_TYPE` flipped to `grok-build-plan`.
@@ -768,9 +768,9 @@ fn resolve_agent_definition_acp_profile_wins_when_model_agent_type_is_default() 
 #[test]
 #[serial_test::serial]
 fn resolve_agent_definition_acp_profile_wins_for_explicit_grok_build_family() {
-    let prev = std::env::var("GROK_AGENT").ok();
+    let prev = std::env::var("GBX_GROK_AGENT").ok();
     unsafe {
-        std::env::remove_var("GROK_AGENT");
+        std::env::remove_var("GBX_GROK_AGENT");
     }
     let tmp = tempfile::tempdir().unwrap();
     let acp_profile = xai_grok_agent::AgentDefinition::from_json(&serde_json::json!({
@@ -792,7 +792,7 @@ fn resolve_agent_definition_acp_profile_wins_for_explicit_grok_build_family() {
         );
     }
     if let Some(v) = prev {
-        unsafe { std::env::set_var("GROK_AGENT", v) }
+        unsafe { std::env::set_var("GBX_GROK_AGENT", v) }
     }
 }
 /// A non-strict (stock / vision-capable) model leaves the template alone, so such models keep native image input.
@@ -821,9 +821,9 @@ fn inherited_harness_template_respects_explicit_template() {
 #[test]
 #[serial_test::serial]
 fn resolve_agent_definition_cli_agent_profile_wins_when_model_agent_type_is_default() {
-    let prev = std::env::var("GROK_AGENT").ok();
+    let prev = std::env::var("GBX_GROK_AGENT").ok();
     unsafe {
-        std::env::remove_var("GROK_AGENT");
+        std::env::remove_var("GBX_GROK_AGENT");
     }
     let tmp = tempfile::tempdir().unwrap();
     let profile_path = tmp.path().join("cli-profile.md");
@@ -841,16 +841,16 @@ fn resolve_agent_definition_cli_agent_profile_wins_when_model_agent_type_is_defa
     );
     assert_eq!(def.name, "cli-profile");
     if let Some(v) = prev {
-        unsafe { std::env::set_var("GROK_AGENT", v) }
+        unsafe { std::env::set_var("GBX_GROK_AGENT", v) }
     }
 }
 /// Agent profile with `model: Override(id)` preserves the field through resolution.
 #[test]
 #[serial_test::serial]
 fn resolve_agent_definition_agent_profile_with_model_override() {
-    let prev = std::env::var("GROK_AGENT").ok();
+    let prev = std::env::var("GBX_GROK_AGENT").ok();
     unsafe {
-        std::env::remove_var("GROK_AGENT");
+        std::env::remove_var("GBX_GROK_AGENT");
     }
     let tmp = tempfile::tempdir().unwrap();
     let agents_dir = tmp.path().join(".grok").join("agents");
@@ -873,8 +873,8 @@ fn resolve_agent_definition_agent_profile_with_model_override() {
         "agent profile model override must be preserved through resolution"
     );
     match prev {
-        Some(v) => unsafe { std::env::set_var("GROK_AGENT", v) },
-        None => unsafe { std::env::remove_var("GROK_AGENT") },
+        Some(v) => unsafe { std::env::set_var("GBX_GROK_AGENT", v) },
+        None => unsafe { std::env::remove_var("GBX_GROK_AGENT") },
     }
 }
 #[test]
@@ -9321,4 +9321,610 @@ fn user_message_echo_session_meta_outranks_the_client_that_started_the_process()
     assert!(!wanted(None, init_advertising_user_message_echo(false)));
     assert!(!wanted(Some(acp::Meta::new()), says_nothing()));
     assert!(!wanted(None, says_nothing()));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn set_session_mode_unknown_session_returns_invalid_params_without_hanging() {
+    use agent_client_protocol::Agent as _;
+    let agent = build_minimal_agent_for_tests();
+    let err = agent
+        .set_session_mode(acp::SetSessionModeRequest::new(
+            acp::SessionId::new("missing-session"),
+            acp::SessionModeId::new("bypassPermissions"),
+        ))
+        .await
+        .expect_err("unknown session must return InvalidParams");
+    assert_eq!(err.code, acp::ErrorCode::InvalidParams);
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial]
+async fn gbx_provider_config_option_and_ext_methods_work_end_to_end() {
+    use agent_client_protocol::Agent as _;
+    use axum::Router;
+    use axum::extract::{Query, State};
+    use axum::http::{HeaderMap, StatusCode, header};
+    use axum::response::IntoResponse;
+    use axum::routing::{get, post};
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone)]
+    struct MockGbxControl {
+        active_provider: Arc<Mutex<String>>,
+        switch_calls: Arc<Mutex<Vec<serde_json::Value>>>,
+        usage_refreshes: Arc<Mutex<Vec<bool>>>,
+    }
+
+    const TOKEN: &str = "Bearer test-gbx-control-key";
+
+    fn check_auth(headers: &HeaderMap) -> bool {
+        headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            == Some(TOKEN)
+    }
+
+    async fn handle_providers(
+        State(state): State<MockGbxControl>,
+        headers: HeaderMap,
+    ) -> impl IntoResponse {
+        if !check_auth(&headers) {
+            return (StatusCode::UNAUTHORIZED, axum::Json(serde_json::json!({"error": "unauth"})));
+        }
+        let active = state.active_provider.lock().unwrap().clone();
+        (
+            StatusCode::OK,
+            axum::Json(serde_json::json!({
+                "active": active,
+                "providers": [
+                    {
+                        "name": "claude",
+                        "kind": "oauth",
+                        "protocol": "Anthropic",
+                        "plan": "Claude Max",
+                        "default_model": "claude-sonnet-4-6",
+                        "models": ["claude-sonnet-4-6"],
+                        "active": active == "claude"
+                    },
+                    {
+                        "name": "qoder",
+                        "kind": "oauth",
+                        "protocol": "OpenAI",
+                        "plan": "Team Plan",
+                        "default_model": "dfmodel",
+                        "models": ["dfmodel", "cmodel"],
+                        "model_options": [
+                            {"id": "dfmodel", "name": "DeepSeek-V4-Flash"},
+                            {"id": "cmodel", "name": "Sonus"}
+                        ],
+                        "active": active == "qoder"
+                    }
+                ]
+            })),
+        )
+    }
+
+    async fn handle_switch(
+        State(state): State<MockGbxControl>,
+        headers: HeaderMap,
+        axum::Json(body): axum::Json<serde_json::Value>,
+    ) -> impl IntoResponse {
+        if !check_auth(&headers) {
+            return (StatusCode::UNAUTHORIZED, axum::Json(serde_json::json!({"error": "unauth"})));
+        }
+        let target = body
+            .get("provider")
+            .and_then(|v| v.as_str())
+            .unwrap_or("qoder")
+            .to_string();
+        state.switch_calls.lock().unwrap().push(body);
+        *state.active_provider.lock().unwrap() = target.clone();
+        (
+            StatusCode::OK,
+            axum::Json(serde_json::json!({
+                "provider": {
+                    "name": target,
+                    "kind": "oauth",
+                    "protocol": "OpenAI",
+                    "plan": "Team Plan",
+                    "default_model": "dfmodel"
+                },
+                "default_model": "dfmodel",
+                "default_model_name": "DeepSeek-V4-Flash",
+                "effort": "high",
+                "models": ["dfmodel", "cmodel"],
+                "model_options": [
+                    {"id": "dfmodel", "name": "DeepSeek-V4-Flash"},
+                    {"id": "cmodel", "name": "Sonus"}
+                ],
+                "persisted": false
+            })),
+        )
+    }
+
+    async fn handle_usage(
+        State(state): State<MockGbxControl>,
+        headers: HeaderMap,
+        Query(params): Query<HashMap<String, String>>,
+    ) -> impl IntoResponse {
+        if !check_auth(&headers) {
+            return (StatusCode::UNAUTHORIZED, axum::Json(serde_json::json!({"error": "unauth"})));
+        }
+        let refresh = params.get("refresh").is_some_and(|v| v == "1" || v == "true");
+        state.usage_refreshes.lock().unwrap().push(refresh);
+        let active = state.active_provider.lock().unwrap().clone();
+        (
+            StatusCode::OK,
+            axum::Json(serde_json::json!({
+                "provider": {
+                    "name": active,
+                    "kind": "oauth",
+                    "protocol": "OpenAI",
+                    "plan": "Team Plan",
+                    "default_model": "DeepSeek-V4-Flash"
+                },
+                "quotas": [
+                    {
+                        "label": "Team Plan",
+                        "used_pct": 1.0,
+                        "used": 3.0,
+                        "total": 3000.0,
+                        "remaining": 2997.0,
+                        "unit": "credits"
+                    }
+                ],
+                "session": {
+                    "total_input_tokens": 1200,
+                    "total_output_tokens": 300,
+                    "total_requests": 2
+                }
+            })),
+        )
+    }
+
+    async fn handle_v1_models(State(state): State<MockGbxControl>) -> impl IntoResponse {
+        let active = state.active_provider.lock().unwrap().clone();
+        if active == "qoder" {
+            axum::Json(serde_json::json!({
+                "data": [
+                    {
+                        "id": "dfmodel",
+                        "model": "dfmodel",
+                        "name": "DeepSeek-V4-Flash",
+                        "context_window": 200000,
+                        "supports_reasoning_effort": true,
+                        "reasoning_efforts": [
+                            {"id": "low", "value": "low", "label": "Low"},
+                            {"id": "high", "value": "high", "label": "High", "default": true}
+                        ]
+                    },
+                    {
+                        "id": "cmodel",
+                        "model": "cmodel",
+                        "name": "Sonus",
+                        "context_window": 200000,
+                        "supports_reasoning_effort": true
+                    }
+                ]
+            }))
+        } else {
+            axum::Json(serde_json::json!({
+                "data": [
+                    {
+                        "id": "claude-sonnet-4-6",
+                        "model": "claude-sonnet-4-6",
+                        "name": "Claude Sonnet 4.6",
+                        "context_window": 200000
+                    }
+                ]
+            }))
+        }
+    }
+
+    let mock_state = MockGbxControl {
+        active_provider: Arc::new(Mutex::new("claude".to_string())),
+        switch_calls: Arc::new(Mutex::new(Vec::new())),
+        usage_refreshes: Arc::new(Mutex::new(Vec::new())),
+    };
+    let app = Router::new()
+        .route("/gbx/v1/providers", get(handle_providers))
+        .route("/gbx/v1/provider/switch", post(handle_switch))
+        .route("/gbx/v1/usage", get(handle_usage))
+        .route("/v1/models", get(handle_v1_models))
+        .with_state(mock_state.clone());
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    crate::gbx_control::clear_cached_providers();
+    let control_url = format!("http://{addr}/gbx/v1");
+    let builtin_mcp_url = format!("http://{addr}/gbx/mcp");
+    let _env_guard = xai_grok_shell_base::env::EnvVarGuard::set("GBX_CONTROL_BASE_URL", &control_url)
+        .and_set("GBX_XAI_API_KEY", "test-gbx-control-key")
+        .and_set("GBX_BUILTIN_MCP_URL", &builtin_mcp_url)
+        .and_remove("GBX_NO_COMPUTER_USE");
+
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let temp_dir = tempfile::tempdir().unwrap();
+            let auth_manager = Arc::new(xai_grok_login::AuthManager::new(
+                temp_dir.path(),
+                xai_grok_login::GrokComConfig::default(),
+            ));
+            let (gw_tx, _gw_rx) = tokio::sync::mpsc::unbounded_channel();
+            let gateway = GatewaySender::new(gw_tx);
+            let mut cfg = crate::agent::config::Config::default();
+            cfg.endpoints.xai_api_base_url = format!("http://{addr}/v1");
+            cfg.endpoints.cli_chat_proxy_base_url = Some(format!("http://{addr}/v1"));
+            cfg.endpoints.models_base_url = Some(format!("http://{addr}/v1"));
+            cfg.endpoints.models_list_url = Some(format!("http://{addr}/v1/models"));
+            let agent =
+                MvpAgent::new(gateway, &cfg, auth_manager, None, None).expect("valid test agent");
+            agent.models_manager.insert_test_entry(
+                "claude-sonnet-4-6",
+                ModelEntry::fallback("claude-sonnet-4-6", &cfg.endpoints),
+            );
+
+            // Wire a resident session handle whose actor loop answers SetSessionModel /
+            // SetReasoningEffort / UpdateMcpServers / GetActiveAgent commands.
+            let sid = acp::SessionId::new("sess-gbx-e2e");
+            let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut handle = make_test_handle("claude-sonnet-4-6", false, None);
+            handle.info.id = sid.clone();
+            handle.info.cwd = temp_dir.path().to_string_lossy().to_string();
+            handle.cmd_tx = cmd_tx;
+            agent.insert_resident(&sid, handle);
+
+            let seen_mcp_updates: Arc<Mutex<Vec<Vec<String>>>> = Arc::new(Mutex::new(Vec::new()));
+            let seen_mcp_clone = Arc::clone(&seen_mcp_updates);
+            tokio::task::spawn_local(async move {
+                while let Some(cmd) = cmd_rx.recv().await {
+                    match cmd {
+                        SessionCommand::GetActiveAgent { responds_to } => {
+                            let _ = responds_to.send(None);
+                        }
+                        SessionCommand::SetSessionModel {
+                            switch,
+                            responds_to,
+                        } => {
+                            let _ = responds_to.send(Ok(acp::ModelId::new(
+                                switch.sampling_config.model,
+                            )));
+                        }
+                        SessionCommand::SetReasoningEffort { responds_to, .. } => {
+                            let _ = responds_to.send(Ok(acp::ModelId::new("dfmodel")));
+                        }
+                        SessionCommand::UpdateMcpServers {
+                            mcp_servers,
+                            respond_to,
+                            ..
+                        } => {
+                            let names = mcp_servers
+                                .iter()
+                                .map(|s| crate::session::managed_mcp::mcp_server_name(s).to_owned())
+                                .collect();
+                            seen_mcp_clone.lock().unwrap().push(names);
+                            let _ = respond_to.send(Ok(()));
+                        }
+                        _ => {}
+                    }
+                }
+            });
+
+            // 1. Config options include mode + provider + model.
+            let initial_opts = agent.acp_config_options_for_session(&sid).await;
+            let provider_opt = initial_opts
+                .iter()
+                .find(|o| o.id.0.as_ref() == session_config::CONFIG_ID_PROVIDER)
+                .expect("provider ConfigOption must be present when GBX_CONTROL_BASE_URL is set");
+            match &provider_opt.kind {
+                acp::SessionConfigKind::Select(sel) => {
+                    assert_eq!(sel.current_value.0.as_ref(), "claude");
+                }
+                _ => panic!("provider option must be select"),
+            }
+
+            // 2. Switching provider via session/set_config_option reloads /v1/models and updates session model.
+            let resp = agent
+                .set_session_config_option(acp::SetSessionConfigOptionRequest::new(
+                    sid.clone(),
+                    acp::SessionConfigId::new(session_config::CONFIG_ID_PROVIDER),
+                    acp::SessionConfigValueId::new("qoder"),
+                ))
+                .await
+                .expect("set_session_config_option provider should succeed");
+            assert_eq!(mock_state.switch_calls.lock().unwrap().len(), 1);
+            assert_eq!(
+                agent.resident_handle(&sid).unwrap().model_id.0.as_ref(),
+                "dfmodel"
+            );
+            let updated_provider = resp
+                .config_options
+                .iter()
+                .find(|o| o.id.0.as_ref() == session_config::CONFIG_ID_PROVIDER)
+                .expect("provider option retained after switch");
+            match &updated_provider.kind {
+                acp::SessionConfigKind::Select(sel) => {
+                    assert_eq!(sel.current_value.0.as_ref(), "qoder");
+                }
+                _ => panic!("provider must be select"),
+            }
+            let updated_model = resp
+                .config_options
+                .iter()
+                .find(|o| o.id.0.as_ref() == session_config::CONFIG_ID_MODEL)
+                .expect("model option present after switch");
+            match &updated_model.kind {
+                acp::SessionConfigKind::Select(sel) => {
+                    assert_eq!(sel.current_value.0.as_ref(), "dfmodel");
+                }
+                _ => panic!("model must be select"),
+            }
+
+            // 3. x.ai/gbx/reload_provider_models switches session model/effort and satisfies both Go and pager schemas.
+            agent
+                .session_registry
+                .set_unavailable_model(&sid, acp::ModelId::new("stale-old-model"));
+            let reload_req = acp::ExtRequest::new(
+                "x.ai/gbx/reload_provider_models",
+                serde_json::value::to_raw_value(&serde_json::json!({
+                    "session_id": "sess-gbx-e2e",
+                    "model": "cmodel",
+                    "effort": "low"
+                }))
+                .unwrap()
+                .into(),
+            );
+            let reload_resp = agent
+                .ext_method(reload_req)
+                .await
+                .expect("x.ai/gbx/reload_provider_models should succeed");
+            let reload_val: serde_json::Value =
+                serde_json::from_str(reload_resp.0.get()).expect("valid json");
+            assert_eq!(reload_val.get("ok").and_then(|v| v.as_bool()), Some(true));
+            assert_eq!(
+                reload_val.get("provider").and_then(|v| v.as_str()),
+                Some("qoder")
+            );
+            assert_eq!(
+                reload_val.get("default_model").and_then(|v| v.as_str()),
+                Some("cmodel")
+            );
+            let models_arr = reload_val
+                .get("models")
+                .and_then(|v| v.as_array())
+                .expect("models array");
+            assert!(models_arr.iter().any(|m| m.as_str() == Some("cmodel")));
+            // Backward compatibility: xai-grok-pager parses SessionModelState directly.
+            let parsed_state: acp::SessionModelState =
+                serde_json::from_value(reload_val.clone()).expect("compatible with SessionModelState");
+            assert!(!parsed_state.available_models.is_empty());
+            assert_eq!(
+                agent.resident_handle(&sid).unwrap().model_id.0.as_ref(),
+                "cmodel"
+            );
+            assert!(
+                agent.session_registry.unavailable_model(&sid).is_none(),
+                "reload_provider_models must clear unavailable_model latch"
+            );
+
+            // 4. x.ai/gbx/reload_mcp reloads built-in HTTP MCP server in place.
+            let reload_mcp_req = acp::ExtRequest::new(
+                "x.ai/gbx/reload_mcp",
+                serde_json::value::to_raw_value(&serde_json::json!({
+                    "session_id": "sess-gbx-e2e"
+                }))
+                .unwrap()
+                .into(),
+            );
+            let reload_mcp_resp = agent
+                .ext_method(reload_mcp_req)
+                .await
+                .expect("x.ai/gbx/reload_mcp should succeed");
+            let reload_mcp_val: serde_json::Value =
+                serde_json::from_str(reload_mcp_resp.0.get()).expect("valid json");
+            assert_eq!(
+                reload_mcp_val.get("ok").and_then(|v| v.as_bool()),
+                Some(true)
+            );
+            let servers = reload_mcp_val
+                .get("servers")
+                .and_then(|v| v.as_array())
+                .expect("servers array");
+            assert!(
+                servers.iter().any(|s| s.as_str() == Some("gbx-computer-use")),
+                "expected gbx-computer-use in reloaded servers: {servers:?}"
+            );
+            assert!(
+                seen_mcp_updates
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|list| list.iter().any(|name| name == "gbx-computer-use")),
+                "session actor must receive UpdateMcpServers with gbx-computer-use"
+            );
+
+            // Unknown session_id on reload_mcp returns InvalidParams.
+            let bad_mcp_req = acp::ExtRequest::new(
+                "x.ai/gbx/reload_mcp",
+                serde_json::value::to_raw_value(&serde_json::json!({
+                    "session_id": "does-not-exist"
+                }))
+                .unwrap()
+                .into(),
+            );
+            let bad_mcp_err = agent
+                .ext_method(bad_mcp_req)
+                .await
+                .expect_err("unknown session_id must fail");
+            assert_eq!(bad_mcp_err.code, acp::ErrorCode::InvalidParams);
+
+            // 5. x.ai/gbx/usage fetches live UsageResponse directly.
+            let usage_req = acp::ExtRequest::new(
+                "x.ai/gbx/usage",
+                serde_json::value::to_raw_value(&serde_json::json!({ "refresh": true }))
+                    .unwrap()
+                    .into(),
+            );
+            let usage_resp = agent
+                .ext_method(usage_req)
+                .await
+                .expect("x.ai/gbx/usage should succeed");
+            let usage: crate::gbx_control::UsageResponse =
+                serde_json::from_str(usage_resp.0.get()).expect("UsageResponse JSON");
+            assert_eq!(usage.provider.name, "qoder");
+            assert_eq!(usage.quotas.len(), 1);
+            assert_eq!(usage.quotas[0].remaining, Some(2997.0));
+            assert_eq!(mock_state.usage_refreshes.lock().unwrap().as_slice(), &[true]);
+        })
+        .await;
+
+    crate::gbx_control::clear_cached_providers();
+    server.abort();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn persistent_worker_keeps_session_modes_isolated_across_sessions() {
+    use agent_client_protocol::Agent as _;
+    use xai_grok_paths::AbsPathBuf;
+    use xai_grok_workspace::permission::{ClientType, spawn_permission_manager};
+
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let agent = build_minimal_agent_for_tests();
+            let sid_a = acp::SessionId::new("sess-persist-a");
+            let sid_b = acp::SessionId::new("sess-persist-b");
+
+            let spawn_wired_handle = |sid: &acp::SessionId| {
+                let (gw_tx, _gw_rx) = tokio::sync::mpsc::unbounded_channel();
+                let (perm, _ev) = spawn_permission_manager(
+                    sid.clone(),
+                    GatewaySender::new(gw_tx),
+                    AbsPathBuf::new(std::path::PathBuf::from("/tmp")).unwrap(),
+                    ClientType::Generic,
+                    None,
+                    vec![],
+                    vec![],
+                    false,
+                    None,
+                );
+                let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+                let mut handle = make_test_handle("grok-build", false, None);
+                handle.info.id = sid.clone();
+                handle.cmd_tx = cmd_tx;
+                handle.permission_handle = perm.clone();
+                let plan_mode = Arc::clone(&handle.plan_mode);
+                tokio::task::spawn_local(async move {
+                    while let Some(cmd) = cmd_rx.recv().await {
+                        if let SessionCommand::SetAcpSessionMode {
+                            session_mode,
+                            sync_permissions,
+                            responds_to,
+                        } = cmd
+                        {
+                            let eff = match session_config::StandardAcpMode::parse(
+                                session_mode.0.as_ref(),
+                            ) {
+                                Some(session_config::StandardAcpMode::BypassPermissions) => {
+                                    plan_mode.lock().user_exit(false);
+                                    perm.set_auto_mode(false);
+                                    perm.set_yolo_mode(true);
+                                    acp::SessionModeId::new("bypassPermissions")
+                                }
+                                Some(session_config::StandardAcpMode::Auto) => {
+                                    plan_mode.lock().user_exit(false);
+                                    perm.set_yolo_mode(false);
+                                    perm.set_auto_mode(true);
+                                    acp::SessionModeId::new("auto")
+                                }
+                                Some(session_config::StandardAcpMode::Plan) => {
+                                    plan_mode.lock().enter_pending();
+                                    acp::SessionModeId::new("plan")
+                                }
+                                Some(session_config::StandardAcpMode::Default) => {
+                                    plan_mode.lock().user_exit(false);
+                                    if sync_permissions {
+                                        perm.set_yolo_mode(false);
+                                        perm.set_auto_mode(false);
+                                    }
+                                    acp::SessionModeId::new("default")
+                                }
+                                None => session_mode,
+                            };
+                            let _ = responds_to.send(eff);
+                        }
+                    }
+                });
+                handle
+            };
+
+            agent.insert_resident(&sid_a, spawn_wired_handle(&sid_a));
+            agent.insert_resident(&sid_b, spawn_wired_handle(&sid_b));
+
+            // Both start in default mode advertising all 4 standard ACP modes.
+            let state_a = agent.session_mode_state(Some(&sid_a));
+            assert_eq!(state_a.current_mode_id.0.as_ref(), "default");
+            assert_eq!(state_a.available_modes.len(), 4);
+
+            // Switch A to bypassPermissions and B to plan: neither bleeds into the other.
+            agent
+                .set_session_mode(acp::SetSessionModeRequest::new(
+                    sid_a.clone(),
+                    acp::SessionModeId::new("bypassPermissions"),
+                ))
+                .await
+                .unwrap();
+            agent
+                .set_session_mode(acp::SetSessionModeRequest::new(
+                    sid_b.clone(),
+                    acp::SessionModeId::new("plan"),
+                ))
+                .await
+                .unwrap();
+
+            assert_eq!(
+                agent.session_mode_state(Some(&sid_a)).current_mode_id.0.as_ref(),
+                "bypassPermissions"
+            );
+            assert_eq!(
+                agent.session_mode_state(Some(&sid_b)).current_mode_id.0.as_ref(),
+                "plan"
+            );
+
+            // Switch A to auto via set_session_config_option("mode") without affecting B.
+            let resp = agent
+                .set_session_config_option(acp::SetSessionConfigOptionRequest::new(
+                    sid_a.clone(),
+                    acp::SessionConfigId::new(session_config::CONFIG_ID_MODE),
+                    acp::SessionConfigValueId::new("auto"),
+                ))
+                .await
+                .unwrap();
+            let mode_opt = resp
+                .config_options
+                .iter()
+                .find(|o| o.id.0.as_ref() == session_config::CONFIG_ID_MODE)
+                .expect("mode config option present");
+            match &mode_opt.kind {
+                acp::SessionConfigKind::Select(sel) => {
+                    assert_eq!(sel.current_value.0.as_ref(), "auto");
+                }
+                _ => panic!("mode must be select"),
+            }
+            assert_eq!(
+                agent.session_mode_state(Some(&sid_a)).current_mode_id.0.as_ref(),
+                "auto"
+            );
+            assert_eq!(
+                agent.session_mode_state(Some(&sid_b)).current_mode_id.0.as_ref(),
+                "plan"
+            );
+        })
+        .await;
 }

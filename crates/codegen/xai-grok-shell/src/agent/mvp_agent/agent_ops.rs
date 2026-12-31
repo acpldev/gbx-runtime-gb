@@ -697,7 +697,9 @@ impl MvpAgent {
     pub(crate) fn conversations_client(
         &self,
     ) -> Option<crate::remote::ConversationsClient> {
-        if !crate::session::unified_list::conversations_lane_active() {
+        if !crate::util::config::resolve_remote_fetch_enabled()
+            || !crate::session::unified_list::conversations_lane_active()
+        {
             return None;
         }
         Some(crate::remote::ConversationsClient::new(self.auth_manager.clone()))
@@ -1278,7 +1280,7 @@ impl MvpAgent {
     /// Operator-attested FS-only toolset for mid-session attach.
     #[cfg(feature = "local-workspace")]
     fn ensure_attach_fs_only_advertised_tools() -> Result<(), String> {
-        const ENV: &str = "GROK_CHAT_LOCAL_WORKSPACE_ADVERTISED_TOOLS";
+        const ENV: &str = "GBX_GROK_CHAT_LOCAL_WORKSPACE_ADVERTISED_TOOLS";
         const ALLOW: &[&str] = &[
             "workspace.fs_list",
             "workspace.fs_exists",
@@ -3346,8 +3348,488 @@ impl MvpAgent {
         &self,
         session_id: &acp::SessionId,
     ) -> Vec<acp::SessionConfigOption> {
+        self.ensure_gbx_providers_cached().await;
         let state = self.session_model_state(session_id).await;
         self.acp_config_options(Some(session_id), &state)
+    }
+    pub(crate) fn current_acp_mode_id(
+        &self,
+        session_id: Option<&acp::SessionId>,
+    ) -> &'static str {
+        if let Some(handle) = session_id.and_then(|sid| self.resident_handle(sid)) {
+            if handle.plan_mode.lock().state()
+                != crate::session::plan_mode::PlanModeState::Inactive
+            {
+                return session_config::ACP_MODE_PLAN;
+            }
+            if handle.permission_handle.is_yolo_mode() || handle.yolo_mode {
+                return session_config::ACP_MODE_BYPASS_PERMISSIONS;
+            }
+            if handle.permission_handle.is_auto_mode() {
+                return session_config::ACP_MODE_AUTO;
+            }
+            return session_config::ACP_MODE_DEFAULT;
+        }
+        if self.default_yolo_mode {
+            session_config::ACP_MODE_BYPASS_PERMISSIONS
+        } else if self.default_auto_mode {
+            session_config::ACP_MODE_AUTO
+        } else {
+            session_config::ACP_MODE_DEFAULT
+        }
+    }
+    pub(crate) fn session_mode_state(
+        &self,
+        session_id: Option<&acp::SessionId>,
+    ) -> acp::SessionModeState {
+        session_config::build_standard_acp_modes(self.current_acp_mode_id(session_id))
+    }
+    pub(crate) async fn ensure_gbx_providers_cached(&self) {
+        if crate::gbx_control::is_configured()
+            && crate::gbx_control::cached_providers().is_none()
+        {
+            let _ = crate::gbx_control::fetch_providers().await;
+        }
+    }
+    pub(crate) async fn notify_config_options_for_session(
+        &self,
+        session_id: &acp::SessionId,
+    ) {
+        let options = self.acp_config_options_for_session(session_id).await;
+        self.gateway
+            .forward_fire_and_forget(acp::SessionNotification::new(
+                session_id.clone(),
+                acp::SessionUpdate::ConfigOptionUpdate(acp::ConfigOptionUpdate::new(
+                    options,
+                )),
+            ));
+    }
+    pub(crate) async fn set_session_mode_inner(
+        &self,
+        args: acp::SetSessionModeRequest,
+    ) -> Result<acp::SetSessionModeResponse, acp::Error> {
+        tracing::info!("Received set session mode request {args:?}");
+        let handle = self
+            .session_handle_waiting_for_load(&args.session_id)
+            .await
+            .ok_or_else(|| acp::Error::invalid_params().data("unknown session id"))?;
+        let sync_permissions = !matches!(
+            *self.client_type.borrow(),
+            ClientType::GrokTUI | ClientType::GrokPager
+        );
+        let (tx, rx) = oneshot::channel();
+        handle
+            .cmd_tx
+            .send(SessionCommand::SetAcpSessionMode {
+                session_mode: args.mode_id,
+                sync_permissions,
+                responds_to: tx,
+            })
+            .map_err(|_| acp::Error::internal_error().data("session actor closed"))?;
+        let effective_mode = rx
+            .await
+            .map_err(|_| {
+                acp::Error::internal_error().data("response to set session mode failed")
+            })?;
+        self.with_resident_mut(&args.session_id, |h| {
+            h.yolo_mode = h.permission_handle.is_yolo_mode();
+        });
+        tracing::debug!(
+            session_id = %args.session_id.0,
+            effective_mode = %effective_mode.0,
+            sync_permissions,
+            "set_session_mode completed"
+        );
+        self.notify_config_options_for_session(&args.session_id).await;
+        Ok(acp::SetSessionModeResponse::new())
+    }
+    pub(crate) async fn refresh_gbx_provider_catalog(
+        &self,
+        default_model: Option<String>,
+        allowed_models: Option<Vec<String>>,
+    ) -> acp::SessionModelState {
+        {
+            let mut cfg = self.cfg.borrow_mut();
+            cfg.models.default = default_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            cfg.models.allowed_models = allowed_models.clone().and_then(|list| {
+                let cleaned: Vec<String> = list
+                    .into_iter()
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if cleaned.is_empty() {
+                    None
+                } else {
+                    Some(cleaned)
+                }
+            });
+        }
+        self.models_manager
+            .refresh_for_provider_switch(default_model, allowed_models)
+            .await
+    }
+    pub(crate) async fn switch_gbx_provider_for_session(
+        &self,
+        session_id: &acp::SessionId,
+        provider_name: &str,
+    ) -> Result<(), acp::Error> {
+        let provider_name = provider_name.trim();
+        if provider_name.is_empty() {
+            return Err(acp::Error::invalid_params().data("provider name must not be empty"));
+        }
+        if !crate::gbx_control::is_configured() {
+            return Err(
+                acp::Error::invalid_params().data("GBX control gateway is not configured"),
+            );
+        }
+        let switched = crate::gbx_control::switch_provider(provider_name, None, None, false)
+            .await
+            .map_err(|e| acp::Error::internal_error().data(e))?;
+        let default_model = (!switched.default_model.trim().is_empty())
+            .then(|| switched.default_model.trim().to_string());
+        let allowed_models =
+            (!switched.models.is_empty()).then(|| switched.models.clone());
+        let model_state = self
+            .refresh_gbx_provider_catalog(default_model.clone(), allowed_models)
+            .await;
+        let _ = crate::gbx_control::fetch_providers().await;
+
+        let target_model_id = self.resolve_gbx_target_model_id(
+            default_model.as_deref(),
+            &model_state,
+        );
+        let target_effort = parse_reasoning_effort_str(&switched.effort);
+        if let Some(model_id) = target_model_id
+            && self.session_handle_waiting_for_load(session_id).await.is_some()
+        {
+            self.session_registry.take_unavailable_model(session_id);
+            if let Err(err) = crate::agent::handlers::model_switch::apply(
+                self,
+                acp::SetSessionModelRequest::new(session_id.clone(), model_id),
+                crate::agent::handlers::model_switch::SwitchEffort::Set(target_effort),
+                crate::agent::handlers::model_switch::SwitchContextWindow::Preserve,
+                crate::agent::handlers::model_switch::ConfigNotice::Skip,
+            )
+            .await
+            {
+                tracing::warn!(
+                    session_id = %session_id.0,
+                    provider = provider_name,
+                    error = ?err,
+                    "provider switch: failed to update session model after switching provider"
+                );
+            }
+        }
+        self.notify_config_options_for_session(session_id).await;
+        Ok(())
+    }
+    fn resolve_gbx_target_model_id(
+        &self,
+        preferred: Option<&str>,
+        model_state: &acp::SessionModelState,
+    ) -> Option<acp::ModelId> {
+        if let Some(raw) = preferred.map(str::trim).filter(|s| !s.is_empty()) {
+            let candidate = acp::ModelId::new(raw.to_string());
+            if self.resolve_model_id(&candidate).is_ok() {
+                return Some(candidate);
+            }
+            if let Some(found) = model_state
+                .available_models
+                .iter()
+                .find(|m| m.model_id.0.eq_ignore_ascii_case(raw))
+            {
+                return Some(found.model_id.clone());
+            }
+        }
+        if !model_state.current_model_id.0.trim().is_empty()
+            && self.resolve_model_id(&model_state.current_model_id).is_ok()
+        {
+            return Some(model_state.current_model_id.clone());
+        }
+        model_state
+            .available_models
+            .first()
+            .map(|m| m.model_id.clone())
+    }
+    pub(crate) async fn handle_gbx_reload_provider_models(
+        &self,
+        params_raw: &str,
+    ) -> Result<acp::ExtResponse, acp::Error> {
+        #[derive(serde::Deserialize, Default)]
+        struct ReloadProviderModelsParams {
+            #[serde(default, alias = "sessionId")]
+            session_id: Option<String>,
+            #[serde(default)]
+            model: Option<String>,
+            #[serde(default)]
+            effort: Option<String>,
+            #[serde(default, alias = "defaultModel")]
+            default_model: Option<String>,
+            #[serde(default, alias = "allowedModels")]
+            allowed_models: Option<Vec<String>>,
+        }
+        let params: ReloadProviderModelsParams =
+            serde_json::from_str(params_raw).unwrap_or_default();
+
+        let providers_resp = if crate::gbx_control::is_configured() {
+            crate::gbx_control::fetch_providers()
+                .await
+                .ok()
+                .or_else(crate::gbx_control::cached_providers)
+        } else {
+            crate::gbx_control::cached_providers()
+        };
+        let active_provider = providers_resp.as_ref().and_then(|resp| {
+            resp.providers
+                .iter()
+                .find(|p| p.active || (!resp.active.is_empty() && p.name == resp.active))
+        });
+
+        let explicit_model = params
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let default_model = explicit_model
+            .clone()
+            .or_else(|| {
+                params
+                    .default_model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+            .or_else(|| {
+                active_provider
+                    .map(|p| p.default_model.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            });
+        let allowed_models = params
+            .allowed_models
+            .filter(|list| !list.is_empty())
+            .or_else(|| {
+                active_provider
+                    .filter(|p| !p.models.is_empty())
+                    .map(|p| p.models.clone())
+            });
+
+        let model_state = self
+            .refresh_gbx_provider_catalog(default_model.clone(), allowed_models)
+            .await;
+
+        let parsed_effort = params
+            .effort
+            .as_deref()
+            .and_then(parse_reasoning_effort_str);
+        let target_model_id = self.resolve_gbx_target_model_id(
+            explicit_model.as_deref().or(default_model.as_deref()),
+            &model_state,
+        );
+
+        let target_sessions: Vec<acp::SessionId> = match params
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(sid) => vec![acp::SessionId::new(sid.to_string())],
+            None => self.resident_ids(),
+        };
+
+        for sid in target_sessions {
+            let Some(handle) = self.session_handle_waiting_for_load(&sid).await else {
+                continue;
+            };
+            let current_still_valid = self.models_manager.model_in_catalog(&handle.model_id.0);
+            let should_switch_model =
+                explicit_model.is_some() || !current_still_valid;
+            if should_switch_model && let Some(ref model_id) = target_model_id {
+                self.session_registry.take_unavailable_model(&sid);
+                let switch_effort = match parsed_effort {
+                    Some(eff) => {
+                        crate::agent::handlers::model_switch::SwitchEffort::Set(Some(eff))
+                    }
+                    None => crate::agent::handlers::model_switch::SwitchEffort::Set(None),
+                };
+                if let Err(err) = crate::agent::handlers::model_switch::apply(
+                    self,
+                    acp::SetSessionModelRequest::new(sid.clone(), model_id.clone()),
+                    switch_effort,
+                    crate::agent::handlers::model_switch::SwitchContextWindow::Preserve,
+                    crate::agent::handlers::model_switch::ConfigNotice::Send,
+                )
+                .await
+                {
+                    tracing::warn!(
+                        session_id = %sid.0,
+                        model_id = %model_id.0,
+                        error = ?err,
+                        "reload_provider_models: failed to switch session model"
+                    );
+                }
+            } else if let Some(eff) = parsed_effort {
+                if let Err(err) = crate::agent::handlers::model_switch::apply_reasoning_effort(
+                    self,
+                    sid.clone(),
+                    eff.as_ref(),
+                    crate::agent::handlers::model_switch::ConfigNotice::Send,
+                )
+                .await
+                {
+                    tracing::warn!(
+                        session_id = %sid.0,
+                        effort = %eff,
+                        error = ?err,
+                        "reload_provider_models: failed to update reasoning effort"
+                    );
+                }
+            } else {
+                self.notify_config_options_for_session(&sid).await;
+            }
+        }
+
+        let provider_name = providers_resp
+            .as_ref()
+            .map(|r| r.active.clone())
+            .filter(|s| !s.is_empty())
+            .or_else(|| active_provider.map(|p| p.name.clone()))
+            .unwrap_or_default();
+        let default_model_out = target_model_id
+            .as_ref()
+            .map(|id| id.0.to_string())
+            .unwrap_or_else(|| model_state.current_model_id.0.to_string());
+        let model_ids: Vec<String> = model_state
+            .available_models
+            .iter()
+            .map(|m| m.model_id.0.to_string())
+            .collect();
+
+        let payload = serde_json::json!({
+            "ok": true,
+            "provider": provider_name,
+            "default_model": default_model_out,
+            "models": model_ids,
+            "currentModelId": model_state.current_model_id,
+            "availableModels": model_state.available_models,
+        });
+        crate::extensions::to_raw_response(&payload)
+    }
+    pub(crate) async fn handle_gbx_reload_mcp(
+        &self,
+        params_raw: &str,
+    ) -> Result<acp::ExtResponse, acp::Error> {
+        #[derive(serde::Deserialize, Default)]
+        struct ReloadMcpParams {
+            #[serde(default, alias = "sessionId")]
+            session_id: Option<String>,
+        }
+        let params: ReloadMcpParams =
+            serde_json::from_str(params_raw).unwrap_or_default();
+        let compat = self.cfg.borrow().compat_resolved;
+        let plugin_registry = self.plugin_registry_handle().snapshot();
+
+        let target_sessions: Vec<acp::SessionId> = match params
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(sid) => {
+                let id = acp::SessionId::new(sid.to_string());
+                if self.session_handle_waiting_for_load(&id).await.is_none() {
+                    return Err(acp::Error::invalid_params().data("unknown session id"));
+                }
+                vec![id]
+            }
+            None => self.resident_ids(),
+        };
+
+        let mut server_names = std::collections::BTreeSet::new();
+        let mut receivers = Vec::new();
+        for sid in &target_sessions {
+            let Some(handle) = self.resident_handle(sid) else {
+                continue;
+            };
+            let cwd = std::path::PathBuf::from(&handle.info.cwd);
+            let merged = crate::session::managed_mcp::merge_managed_mcp_servers(
+                handle.initial_client_mcp_servers.clone(),
+                &cwd,
+                plugin_registry.as_deref(),
+                &compat,
+            );
+            for srv in &merged {
+                let name = crate::session::managed_mcp::mcp_server_name(srv);
+                if !name.is_empty() {
+                    server_names.insert(name.to_string());
+                }
+            }
+            let (tx, rx) = oneshot::channel();
+            if handle
+                .cmd_tx
+                .send(SessionCommand::UpdateMcpServers {
+                    mcp_servers: merged,
+                    client_seed: None,
+                    respond_to: tx,
+                })
+                .is_ok()
+            {
+                receivers.push(rx);
+            }
+        }
+
+        // Also refresh the agent-level MCP pool for launch_cwd so sessionless
+        // calls and empty-session reloads report the exact active server list.
+        let launch_merged = crate::session::managed_mcp::merge_managed_mcp_servers(
+            Vec::new(),
+            self.launch_cwd(),
+            plugin_registry.as_deref(),
+            &compat,
+        );
+        if target_sessions.is_empty() {
+            for srv in &launch_merged {
+                let name = crate::session::managed_mcp::mcp_server_name(srv);
+                if !name.is_empty() {
+                    server_names.insert(name.to_string());
+                }
+            }
+        }
+        self.agent_mcp_state
+            .lock()
+            .await
+            .update_configs(launch_merged);
+
+        for rx in receivers {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), rx).await;
+        }
+
+        let servers: Vec<String> = server_names.into_iter().collect();
+        crate::extensions::to_raw_response(&serde_json::json!({
+            "ok": true,
+            "servers": servers,
+        }))
+    }
+    pub(crate) async fn handle_gbx_usage(
+        &self,
+        params_raw: &str,
+    ) -> Result<acp::ExtResponse, acp::Error> {
+        #[derive(serde::Deserialize, Default)]
+        struct GbxUsageParams {
+            #[serde(default)]
+            refresh: bool,
+        }
+        let params: GbxUsageParams =
+            serde_json::from_str(params_raw).unwrap_or_default();
+        let usage = crate::gbx_control::fetch_usage(params.refresh)
+            .await
+            .map_err(|e| acp::Error::internal_error().data(e))?;
+        crate::extensions::to_raw_response(&usage)
     }
     pub(super) fn session_config_options(
         &self,
@@ -3368,7 +3850,15 @@ impl MvpAgent {
         state: &acp::SessionModelState,
     ) -> Vec<acp::SessionConfigOption> {
         let inputs = self.session_config_inputs(session_id, state);
-        session_config::build_acp_config_options(
+        let current_mode = Some(self.current_acp_mode_id(session_id));
+        let providers = if crate::gbx_control::is_configured() {
+            crate::gbx_control::cached_providers()
+        } else {
+            None
+        };
+        session_config::build_acp_config_options_full(
+            current_mode,
+            providers.as_ref(),
             &state.available_models,
             &inputs.model_id,
             &inputs.effort_options,
@@ -3911,7 +4401,7 @@ impl MvpAgent {
         model_agent_type: Option<&str>,
     ) -> xai_grok_agent::AgentDefinition {
         use xai_grok_agent::AgentDefinition;
-        let grok_agent_env_set = std::env::var("GROK_AGENT")
+        let grok_agent_env_set = std::env::var("GBX_GROK_AGENT")
             .ok()
             .is_some_and(|s| !s.trim().is_empty());
         let config_agent_explicitly_set = agent_config.name.is_some();
@@ -3986,7 +4476,7 @@ impl MvpAgent {
                 name
             );
         }
-        let agent_name = std::env::var("GROK_AGENT").ok();
+        let agent_name = std::env::var("GBX_GROK_AGENT").ok();
         let resolved = match agent_name.as_deref() {
             Some("browser-use") | Some("browser_use") => AgentDefinition::browser_use(),
             Some("grok-build-concise") | Some("grok_build_concise") => {
@@ -4308,7 +4798,7 @@ impl MvpAgent {
                 .as_ref()
                 .and_then(|s| s.loc_tracking)
                 .unwrap_or(false)
-                || std::env::var("GROK_LOC_TRACKING")
+                || std::env::var("GBX_GROK_LOC_TRACKING")
                     .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                     .unwrap_or(false));
         let (feedback_resolved, feedback_flags) = {
@@ -5275,5 +5765,18 @@ impl Drop for LocalWorkspaceReapGuard {
                 handle.shutdown().await;
             });
         }
+    }
+}
+
+pub(crate) fn parse_reasoning_effort_str(raw: &str) -> Option<ReasoningEffort> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "none" => Some(ReasoningEffort::None),
+        "minimal" => Some(ReasoningEffort::Minimal),
+        "low" => Some(ReasoningEffort::Low),
+        "medium" => Some(ReasoningEffort::Medium),
+        "high" => Some(ReasoningEffort::High),
+        "xhigh" => Some(ReasoningEffort::Xhigh),
+        "max" => Some(ReasoningEffort::Max),
+        _ => None,
     }
 }

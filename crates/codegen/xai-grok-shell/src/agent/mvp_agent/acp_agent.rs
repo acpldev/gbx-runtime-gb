@@ -533,6 +533,11 @@ impl acp::Agent for MvpAgent {
         let mcp_servers: Vec<crate::extensions::mcp::McpServerEntry> = Vec::new();
         self.spawn_initialize_launch_mcp_setup();
         self.spawn_managed_gateway_tool_catalog_fetch();
+        if crate::gbx_control::is_configured() {
+            tokio::task::spawn(async {
+                let _ = crate::gbx_control::fetch_providers().await;
+            });
+        }
         {
             let agent_ref = LocalRef::new(self);
             tokio::task::spawn_local(async move {
@@ -1945,23 +1950,7 @@ impl acp::Agent for MvpAgent {
         &self,
         args: acp::SetSessionModeRequest,
     ) -> Result<acp::SetSessionModeResponse, acp::Error> {
-        tracing::info!("Received set session mode request {args:?}");
-        let handle = self.session_handle_waiting_for_load(&args.session_id).await;
-        let (tx, rx) = oneshot::channel();
-        if let Some(handle) = handle {
-            let _ = handle
-                .cmd_tx
-                .send(SessionCommand::SessionMode {
-                    session_mode: args.mode_id,
-                    responds_to: tx,
-                });
-        }
-        let _ = rx
-            .await
-            .map_err(|_| {
-                acp::Error::internal_error().data("response to set session failed")
-            })?;
-        Ok(acp::SetSessionModeResponse::new())
+        self.set_session_mode_inner(args).await
     }
     async fn set_session_model(
         &self,
@@ -2007,6 +1996,15 @@ impl acp::Agent for MvpAgent {
             }
             "x.ai/models/list" => {
                 crate::agent::handlers::models::handle(self, &args).await
+            }
+            "x.ai/gbx/reload_provider_models" => {
+                self.handle_gbx_reload_provider_models(args.params.get()).await
+            }
+            "x.ai/gbx/reload_mcp" => {
+                self.handle_gbx_reload_mcp(args.params.get()).await
+            }
+            "x.ai/gbx/usage" => {
+                self.handle_gbx_usage(args.params.get()).await
             }
             "x.ai/session/updates" => {
                 crate::extensions::session_updates::handle(&args, &self.gateway).await
