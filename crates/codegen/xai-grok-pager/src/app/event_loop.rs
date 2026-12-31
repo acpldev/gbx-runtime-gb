@@ -2329,7 +2329,8 @@ pub(crate) async fn run(
                     if !app.pending_effects.is_empty() {
                         let effs = std::mem::take(&mut app.pending_effects);
                         if process_effects(effs, &mut tasks, &mut app, &progress_tx) {
-                            return Ok(finish_run_with_stall_flush(&mut app, &mut stall_rollup));
+                            return Ok(finish_run_with_usage_refresh(&mut app, &mut stall_rollup)
+                                .await);
                         }
                     }
                 }
@@ -2942,7 +2943,7 @@ pub(crate) async fn run(
                 if active_restored {
                     let drain_effects = dispatch::dispatch(Action::DrainQueue, &mut app);
                     if process_effects(drain_effects, &mut tasks, &mut app, &progress_tx) {
-                        return Ok(finish_run_with_stall_flush(&mut app, &mut stall_rollup));
+                        return Ok(finish_run_with_usage_refresh(&mut app, &mut stall_rollup).await);
                     }
                 }
 
@@ -3002,9 +3003,36 @@ pub(crate) async fn run(
         presenter.present_if_dirty(&mut app, terminal);
         schedule_tick(&mut animation_tick_at, &app, tick_interval);
     }
-    flush_pending_stall(&mut stall_rollup);
-    app.notification_service.shutdown();
-    Ok(finish_run(&mut app))
+    Ok(finish_run_with_usage_refresh(&mut app, &mut stall_rollup).await)
+}
+
+/// Best-effort bounded refresh of the active session's runtime `PromptUsage` right before
+/// building `ExitInfo` so the final turn and any subagent folds are captured in `GBX_EXIT_META_FILE`.
+async fn refresh_active_session_usage_before_exit(app: &mut AppView) {
+    if !xai_grok_shell::gbx_control::is_configured() {
+        return;
+    }
+    let ActiveView::Agent(id) = app.active_view else {
+        return;
+    };
+    let Some(session_id) = app
+        .agents
+        .get(&id)
+        .and_then(|agent| agent.session.session_id.clone())
+    else {
+        return;
+    };
+    let acp_tx = app.acp_tx.clone();
+    if let Ok(Ok(usage)) = tokio::time::timeout(
+        Duration::from_millis(250),
+        effects::fetch_session_usage(&session_id, &acp_tx),
+    )
+    .await
+        && let Some(agent) = app.agents.get_mut(&id)
+        && agent.session.session_id.as_ref() == Some(&session_id)
+    {
+        agent.session_usage = Some(usage);
+    }
 }
 /// `[ui]` as it was on disk at startup, or the default if it could not be read.
 /// Read once for the process: the status line capability is advertised from this at connect and the row is rendered from it later.
@@ -3147,11 +3175,13 @@ fn flush_pending_stall(stall_rollup: &mut super::event_loop_stall::StallRollup) 
         emit_event_loop_stall(window);
     }
 }
-fn finish_run_with_stall_flush(
+async fn finish_run_with_usage_refresh(
     app: &mut AppView,
     stall_rollup: &mut super::event_loop_stall::StallRollup,
 ) -> RunResult {
     flush_pending_stall(stall_rollup);
+    refresh_active_session_usage_before_exit(app).await;
+    app.notification_service.shutdown();
     finish_run(app)
 }
 /// Exit funnel: releases the startup obligation and builds [`ExitInfo`].
@@ -3197,6 +3227,7 @@ fn finish_run(app: &mut AppView) -> RunResult {
             minimal: app.screen_mode.is_minimal(),
             model,
             model_name,
+            session_usage: agent.session_usage.clone(),
             summary,
         })
     });

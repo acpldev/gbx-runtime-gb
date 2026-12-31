@@ -92,6 +92,8 @@ pub struct UsageInfoModalState {
     pub session_error: Option<String>,
     /// Pre-formatted session token/cost summary (`session_usage_block_text`).
     pub session_usage_text: Option<String>,
+    /// Typed runtime session usage (`x.ai/session/usage`) rendered under `gbx`.
+    pub session_usage: Option<xai_grok_shell::extensions::notification::PromptUsage>,
     pub billing_loading: bool,
     pub billing_error: Option<String>,
     /// Fetch generation stamped at open; results from an earlier open (same session, modal reopened) are dropped instead of overwriting.
@@ -146,6 +148,7 @@ impl UsageInfoModalState {
             context_error: None,
             session_error: None,
             session_usage_text: None,
+            session_usage: None,
             billing_loading: false,
             billing_error: None,
             fetch_nonce: Default::default(),
@@ -756,6 +759,15 @@ fn usage_limit_lines(
     balance: Option<&CreditBalance>,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
+    usage_limit_lines_for(state, balance, theme, crate::gbx_i18n::is_zh())
+}
+
+fn usage_limit_lines_for(
+    state: &UsageInfoModalState,
+    balance: Option<&CreditBalance>,
+    theme: &Theme,
+    zh: bool,
+) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = Vec::new();
 
     if state.ctx.chat_kind {
@@ -765,7 +777,7 @@ fn usage_limit_lines(
     } else if let Some(url) = &state.ctx.billing_redirect_url {
         lines.push(plain(theme, format!("Please check your usage on {url}")));
     } else if let Some(bal) = balance {
-        lines.extend(allowance_lines(state, bal, theme));
+        lines.extend(allowance_lines_for(state, bal, theme, zh));
     } else if let Some(error) = &state.billing_error {
         lines.push(muted_line(theme, format!("Couldn't load usage: {error}")));
     } else if state.billing_loading {
@@ -774,14 +786,17 @@ fn usage_limit_lines(
         lines.push(muted_line(theme, "No billing data available."));
     }
 
-    // Under `gbx`, `gbx_allowance_lines` already renders the authoritative
-    // `GBX proxy usage` breakdown (with wrapped display names, `provider / model`,
-    // cache hit %, and proxy log path). Skip the redundant upstream
-    // `session_usage_text` block so raw upstream model IDs (e.g. `dfmodel`)
-    // and `Cost: not available` never duplicate or contradict it.
+    // Under `gbx`, render ONE unified runtime-sourced session usage section
+    // (bilingual, wrapped `provider / model`, cache hit %, no `Cost: not available`)
+    // directly from `state.session_usage` instead of the raw upstream `session_usage_text`.
     let has_gbx_usage = balance.and_then(|b| b.gbx_usage.as_ref()).is_some();
-    if !has_gbx_usage {
-        if let Some(usage_text) = &state.session_usage_text {
+    if has_gbx_usage {
+        if let Some(usage) = state.session_usage.as_ref() {
+            if !lines.is_empty() {
+                lines.push(Line::default());
+            }
+            lines.extend(gbx_session_usage_lines_for(usage, theme, zh));
+        } else if let Some(usage_text) = &state.session_usage_text {
             if !lines.is_empty() {
                 lines.push(Line::default());
             }
@@ -796,19 +811,58 @@ fn usage_limit_lines(
             if !lines.is_empty() {
                 lines.push(Line::default());
             }
-            lines.push(muted_line(theme, "Loading session usage\u{2026}"));
+            lines.push(muted_line(
+                theme,
+                crate::gbx_i18n::t_for(zh, "正在加载会话用量…", "Loading session usage\u{2026}"),
+            ));
+        }
+    } else if let Some(usage_text) = &state.session_usage_text {
+        if !lines.is_empty() {
+            lines.push(Line::default());
+        }
+        for (i, row) in usage_text.lines().enumerate() {
+            if i == 0 {
+                lines.push(Line::styled(row.to_string(), header_style(theme)));
+            } else {
+                lines.push(plain(theme, row));
+            }
+        }
+    } else if state.ctx.session_id.is_some() {
+        if !lines.is_empty() {
+            lines.push(Line::default());
+        }
+        lines.push(muted_line(theme, "Loading session usage\u{2026}"));
+    }
+    lines
+}
+
+fn gbx_session_usage_lines_for(
+    usage: &xai_grok_shell::extensions::notification::PromptUsage,
+    theme: &Theme,
+    zh: bool,
+) -> Vec<Line<'static>> {
+    let text = crate::app::status_blocks::gbx_session_usage_block_text_for(usage, zh);
+    let mut lines = Vec::new();
+    for (i, row) in text.lines().enumerate() {
+        if i == 0 {
+            lines.push(Line::styled(row.to_string(), header_style(theme)));
+        } else if row.is_empty() {
+            lines.push(Line::default());
+        } else {
+            lines.push(plain(theme, row));
         }
     }
     lines
 }
 
-fn allowance_lines(
+fn allowance_lines_for(
     state: &UsageInfoModalState,
     bal: &CreditBalance,
     theme: &Theme,
+    zh: bool,
 ) -> Vec<Line<'static>> {
     if let Some(gbx) = bal.gbx_usage.as_ref() {
-        return gbx_allowance_lines(gbx, theme);
+        return gbx_allowance_lines_for(gbx, theme, zh);
     }
     let mut lines: Vec<Line<'static>> = Vec::new();
 
@@ -1059,66 +1113,6 @@ fn gbx_allowance_lines_for(
                 "No provider quota configured (set usage in ~/.gbx/config.yaml).",
             ),
         ));
-    }
-
-    let s = &gbx.session;
-    if s.total_requests > 0 || !s.models.is_empty() {
-        lines.push(Line::default());
-        let total_in = xai_grok_shell::gbx_control::format_tokens_compact(s.total_input_tokens);
-        let total_out = xai_grok_shell::gbx_control::format_tokens_compact(s.total_output_tokens);
-        let total_cr =
-            xai_grok_shell::gbx_control::format_tokens_compact(s.total_cache_read_tokens);
-        let total_cw =
-            xai_grok_shell::gbx_control::format_tokens_compact(s.total_cache_write_tokens);
-        let summary_header = if zh {
-            format!(
-                "GBX 代理用量（{} 次请求）：输入 {total_in} · 输出 {total_out} · 缓存读取 {total_cr} · 缓存写入 {total_cw}",
-                s.total_requests
-            )
-        } else {
-            format!(
-                "GBX proxy usage ({} reqs): {total_in} in · {total_out} out · {total_cr} cache read · {total_cw} cache write",
-                s.total_requests
-            )
-        };
-        lines.push(Line::styled(summary_header, header_style(theme)));
-        for m in &s.models {
-            let label = xai_grok_shell::gbx_control::format_session_model_label(m);
-            let m_in = xai_grok_shell::gbx_control::format_tokens_compact(m.input_tokens);
-            let m_out = xai_grok_shell::gbx_control::format_tokens_compact(m.output_tokens);
-            let m_cr = xai_grok_shell::gbx_control::format_tokens_compact(m.cache_read_tokens);
-            let m_cw = xai_grok_shell::gbx_control::format_tokens_compact(m.cache_write_tokens);
-            let row = if zh {
-                format!(
-                    "  {label}（{} 次请求）：输入 {m_in} / 输出 {m_out}（缓存 读:{m_cr} 写:{m_cw}）",
-                    m.requests
-                )
-            } else {
-                format!(
-                    "  {label} ({} reqs): {m_in} in / {m_out} out (cache r:{m_cr} w:{m_cw})",
-                    m.requests
-                )
-            };
-            lines.push(plain(theme, row));
-        }
-    }
-
-    if let Some(st) = gbx.proxy_status.as_ref() {
-        let session_pct = st
-            .session_cache_hit_pct
-            .filter(|p| p.is_finite() && *p > 0.0);
-        let last_pct = st.last_cache_hit_pct.filter(|p| p.is_finite() && *p > 0.0);
-        if let Some(pct) = session_pct.or(last_pct) {
-            lines.push(Line::default());
-            lines.push(plain(
-                theme,
-                format!(
-                    "{}: {:.0}%",
-                    t_for(zh, "提示词缓存命中率", "Prompt cache hit"),
-                    pct.clamp(0.0, 100.0)
-                ),
-            ));
-        }
     }
 
     if !gbx.proxy_log_path.is_empty() {
@@ -1767,9 +1761,7 @@ mod tests {
 
     #[test]
     fn gbx_allowance_lines_renders_credit_breakdown_and_plain_percent_windows() {
-        use xai_grok_shell::gbx_control::{
-            QuotaWindow, SessionUsage, UsageProviderInfo, UsageResponse,
-        };
+        use xai_grok_shell::gbx_control::{QuotaWindow, UsageProviderInfo, UsageResponse};
         let gbx = UsageResponse {
             provider: UsageProviderInfo {
                 name: "qoder".into(),
@@ -1796,13 +1788,9 @@ mod tests {
                 },
             ],
             credits: None,
-            session: SessionUsage::default(),
             proxy_log_path: String::new(),
             error: String::new(),
-            proxy_status: Some(xai_grok_shell::gbx_control::ProxyStatus {
-                session_cache_hit_pct: Some(84.2),
-                ..Default::default()
-            }),
+            proxy_status: None,
         };
         let theme = Theme::current();
         let lines = gbx_allowance_lines(&gbx, &theme);
@@ -1819,18 +1807,13 @@ mod tests {
             text.iter().any(|l| l.ends_with("  42%")),
             "missing percent bar in: {text:?}"
         );
-        assert!(
-            text.iter().any(|l| l == "Prompt cache hit: 84%"),
-            "missing prompt cache hit line in: {text:?}"
-        );
     }
 
     #[test]
-    fn usage_limit_lines_hides_duplicate_upstream_session_usage_under_gbx_and_supports_zh() {
+    fn usage_limit_lines_renders_unified_runtime_session_usage_under_gbx_in_en_and_zh() {
         use crate::views::credit_bar::credit_balance_from_gbx_usage;
-        use xai_grok_shell::gbx_control::{
-            ProxyStatus, SessionModelUsage, SessionUsage, UsageProviderInfo, UsageResponse,
-        };
+        use xai_grok_shell::extensions::notification::{PromptUsage, PromptUsageModel};
+        use xai_grok_shell::gbx_control::{UsageProviderInfo, UsageResponse};
 
         let gbx = UsageResponse {
             provider: UsageProviderInfo {
@@ -1842,44 +1825,65 @@ mod tests {
             },
             quotas: vec![],
             credits: None,
-            session: SessionUsage {
-                models: vec![
-                    SessionModelUsage {
-                        provider: "qoder-yuwenhaibo@foxmail.com".into(),
-                        model: "DeepSeek-Flash".into(),
-                        input_tokens: 63_500,
-                        output_tokens: 2_000,
-                        cache_read_tokens: 118_500,
-                        cache_write_tokens: 0,
-                        requests: 4,
-                    },
-                    SessionModelUsage {
-                        provider: "cc".into(),
-                        model: "deepseek-v4.1-flash".into(),
-                        input_tokens: 12_000,
-                        output_tokens: 800,
-                        cache_read_tokens: 0,
-                        cache_write_tokens: 0,
-                        requests: 2,
-                    },
-                ],
-                total_input_tokens: 75_500,
-                total_output_tokens: 2_800,
-                total_cache_read_tokens: 118_500,
-                total_cache_write_tokens: 0,
-                total_requests: 6,
-            },
             proxy_log_path: "/tmp/gbx-proxy.log".into(),
             error: String::new(),
-            proxy_status: Some(ProxyStatus {
-                session_cache_hit_pct: Some(81.0),
+            proxy_status: None,
+        };
+
+        let mut model_usage = indexmap::IndexMap::new();
+        model_usage.insert(
+            "qoder-yuwenhaibo@foxmail.com / DeepSeek-Flash".to_string(),
+            PromptUsageModel {
+                provider: Some("qoder-yuwenhaibo@foxmail.com".into()),
+                model_name: Some("DeepSeek-Flash".into()),
+                input_tokens: 182_000,
+                output_tokens: 2_005,
+                total_tokens: 184_005,
+                cached_read_tokens: 118_500,
+                cache_creation_tokens: 0,
+                reasoning_tokens: 0,
+                model_calls: 4,
+                api_duration_ms: 15_000,
                 ..Default::default()
-            }),
+            },
+        );
+        model_usage.insert(
+            "cc / deepseek-v4.1-flash".to_string(),
+            PromptUsageModel {
+                provider: Some("cc".into()),
+                model_name: Some("deepseek-v4.1-flash".into()),
+                input_tokens: 403_824,
+                output_tokens: 3_607,
+                total_tokens: 407_431,
+                cached_read_tokens: 334_684,
+                cache_creation_tokens: 0,
+                reasoning_tokens: 1_763,
+                model_calls: 6,
+                api_duration_ms: 20_000,
+                ..Default::default()
+            },
+        );
+        let runtime_usage = PromptUsage {
+            totals: PromptUsageModel {
+                input_tokens: 585_824,
+                output_tokens: 5_612,
+                total_tokens: 591_436,
+                cached_read_tokens: 453_184,
+                cache_creation_tokens: 0,
+                reasoning_tokens: 1_763,
+                model_calls: 10,
+                api_duration_ms: 35_000,
+                cost_usd_ticks: None,
+                ..Default::default()
+            },
+            model_usage,
+            num_turns: 2,
+            usage_is_incomplete: false,
         };
 
         let theme = Theme::current();
 
-        // 1. usage_limit_lines omits redundant upstream session_usage_text when gbx_usage is Some.
+        // 1. Under gbx, usage_limit_lines uses typed runtime PromptUsage and ignores raw upstream text.
         let mut state = UsageInfoModalState::new(
             UsageInfoTab::UsageLimit,
             UsageInfoContext {
@@ -1890,73 +1894,111 @@ mod tests {
                 subscription_tier: None,
             },
         );
+        state.session_usage = Some(runtime_usage.clone());
         state.session_usage_text = Some(
             "Session usage (since start or last resume):\nCost: not available\nBy model:\n  dfmodel: 184,005 Tokens"
                 .into(),
         );
         let bal = credit_balance_from_gbx_usage(gbx.clone());
-        let modal_lines: Vec<String> = usage_limit_lines(&state, Some(&bal), &theme)
+        let modal_lines: Vec<String> = usage_limit_lines_for(&state, Some(&bal), &theme, false)
             .iter()
             .map(|l| l.to_string())
             .collect();
         assert!(
             modal_lines
                 .iter()
-                .any(|l| l.contains("qoder-yuwenhaibo@foxmail.com / DeepSeek-Flash")),
-            "expected provider / model in GBX usage: {modal_lines:?}"
+                .any(|l| l.contains("Input tokens:   585,824 (453,184 cached, 77%)")),
+            "missing runtime input/cache line: {modal_lines:?}"
         );
         assert!(
             modal_lines
                 .iter()
-                .any(|l| l.contains("cc / deepseek-v4.1-flash")),
-            "expected cc / deepseek-v4.1-flash in GBX usage: {modal_lines:?}"
+                .any(|l| l.contains("Output tokens:  5,612 (1,763 reasoning)")),
+            "missing runtime output/reasoning line: {modal_lines:?}"
+        );
+        assert!(
+            modal_lines
+                .iter()
+                .any(|l| l.contains("qoder-yuwenhaibo@foxmail.com / DeepSeek-Flash (4 reqs)")),
+            "expected wrapped provider / model row: {modal_lines:?}"
+        );
+        assert!(
+            modal_lines
+                .iter()
+                .any(|l| l.contains("cc / deepseek-v4.1-flash (6 reqs)")),
+            "expected second provider / model row: {modal_lines:?}"
         );
         assert!(
             !modal_lines
                 .iter()
-                .any(|l| l.contains("dfmodel") || l.contains("Cost: not available")),
-            "duplicate upstream session usage must be hidden under gbx: {modal_lines:?}"
+                .any(|l| l.contains("dfmodel") || l.contains("not available")),
+            "raw model id and Cost: not available must never appear under gbx: {modal_lines:?}"
         );
 
-        // 2. Bilingual consistency: English vs Chinese.
-        let en_lines: Vec<String> = gbx_allowance_lines_for(&gbx, &theme, false)
+        // 2. Bilingual Chinese rendering through usage_limit_lines_for.
+        let zh_modal: Vec<String> = usage_limit_lines_for(&state, Some(&bal), &theme, true)
             .iter()
             .map(|l| l.to_string())
             .collect();
-        assert!(en_lines.iter().any(|l| l == "Provider: cc (openai-chat)"));
+        assert!(zh_modal.iter().any(|l| l == "提供商: cc (openai-chat)"));
         assert!(
-            en_lines
-                .iter()
-                .any(|l| l == "No provider quota configured (set usage in ~/.gbx/config.yaml).")
-        );
-        assert!(
-            en_lines
-                .iter()
-                .any(|l| l.starts_with("GBX proxy usage (6 reqs):"))
-        );
-        assert!(en_lines.iter().any(|l| l == "Prompt cache hit: 81%"));
-
-        let zh_lines: Vec<String> = gbx_allowance_lines_for(&gbx, &theme, true)
-            .iter()
-            .map(|l| l.to_string())
-            .collect();
-        assert!(zh_lines.iter().any(|l| l == "提供商: cc (openai-chat)"));
-        assert!(
-            zh_lines
+            zh_modal
                 .iter()
                 .any(|l| l == "未配置 Provider 配额（可在 ~/.gbx/config.yaml 中设置 usage）。")
         );
+        assert!(zh_modal.iter().any(|l| l == "代理日志: /tmp/gbx-proxy.log"));
         assert!(
-            zh_lines
+            zh_modal
                 .iter()
-                .any(|l| l.starts_with("GBX 代理用量（6 次请求）："))
+                .any(|l| l == "会话用量（自启动或上次恢复起）：")
         );
         assert!(
-            zh_lines
+            zh_modal
                 .iter()
-                .any(|l| l.contains("qoder-yuwenhaibo@foxmail.com / DeepSeek-Flash（4 次请求）："))
+                .any(|l| l.contains("输入 Token：585,824（453,184 命中缓存，77%）")),
+            "zh input line mismatch: {zh_modal:?}"
         );
-        assert!(zh_lines.iter().any(|l| l == "提示词缓存命中率: 81%"));
-        assert!(zh_lines.iter().any(|l| l == "代理日志: /tmp/gbx-proxy.log"));
+        assert!(
+            zh_modal
+                .iter()
+                .any(|l| l.contains("输出 Token：5,612（1,763 推理）")),
+            "zh output line mismatch: {zh_modal:?}"
+        );
+        assert!(
+            zh_modal
+                .iter()
+                .any(|l| l.contains("qoder-yuwenhaibo@foxmail.com / DeepSeek-Flash（4 次请求）：")),
+            "zh by-model row mismatch: {zh_modal:?}"
+        );
+        assert!(
+            !zh_modal
+                .iter()
+                .any(|l| l.contains("费用：") || l.contains("Cost")),
+            "absent cost must be omitted in zh: {zh_modal:?}"
+        );
+
+        // 3. Non-GBX fallback keeps upstream session_usage_text intact.
+        let non_gbx_bal = CreditBalance {
+            usage_pct: 10.0,
+            effective_usage_pct: 10.0,
+            period_end_display: None,
+            pay_as_you_go: false,
+            on_demand_cap_cents: None,
+            on_demand_used_cents: None,
+            prepaid_balance_cents: None,
+            period_type: None,
+            is_unified_billing_user: None,
+            gbx_usage: None,
+        };
+        let non_gbx_lines: Vec<String> =
+            usage_limit_lines_for(&state, Some(&non_gbx_bal), &theme, false)
+                .iter()
+                .map(|l| l.to_string())
+                .collect();
+        assert!(
+            non_gbx_lines
+                .iter()
+                .any(|l| l.contains("Cost: not available"))
+        );
     }
 }

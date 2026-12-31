@@ -2236,6 +2236,11 @@ pub enum Effect {
         /// Usage-modal fetch generation; echoed back on the task result.
         nonce: u64,
     },
+    /// Silent background refresh of `agent.session_usage` via `x.ai/session/usage` (never commits a scrollback block).
+    RefreshSessionUsage {
+        agent_id: AgentId,
+        session_id: acp::SessionId,
+    },
     /// Fetch configured providers from `gbx` (`GET /gbx/v1/providers`).
     ListProviders { agent_id: Option<AgentId> },
     /// Silently prefetch configured providers to populate the `/provider` autocomplete picker.
@@ -3009,6 +3014,12 @@ pub enum TaskResult {
         session_id: acp::SessionId,
         error: String,
         nonce: u64,
+    },
+    /// Silent post-turn refresh of `agent.session_usage`. Drop if `session_id` no longer matches.
+    SessionUsageRefreshed {
+        agent_id: AgentId,
+        session_id: acp::SessionId,
+        usage: Option<Box<xai_grok_shell::extensions::notification::PromptUsage>>,
     },
     /// Feedback submitted successfully (fire-and-forget).
     /// A modal-origin completion only takes the consent parked for its exact submission; anything else is stale and a no-op.

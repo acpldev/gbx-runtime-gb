@@ -198,11 +198,20 @@ impl ChatStateActor {
             }
             ChatStateCommand::RecordModelCallUsage {
                 model_id,
+                provider,
+                model_name,
                 usage,
                 api_duration_ms,
                 cost_usd_ticks,
             } => {
-                self.record_model_call_usage(model_id, &usage, api_duration_ms, cost_usd_ticks);
+                self.record_model_call_usage(
+                    model_id,
+                    provider,
+                    model_name,
+                    &usage,
+                    api_duration_ms,
+                    cost_usd_ticks,
+                );
             }
             ChatStateCommand::RecordSubagentUsage {
                 by_model,

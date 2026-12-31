@@ -44,8 +44,8 @@ use super::session::picker_routing::PickerRequest;
 use super::settings::ui::{apply_setting_rollback, refresh_open_settings_modals};
 use super::status::{
     handle_coding_data_sharing_failed, handle_coding_data_sharing_updated,
-    handle_context_info_complete, handle_session_usage_result, toast_persist_failure,
-    usage_modal_state_mut,
+    handle_context_info_complete, handle_session_usage_complete, handle_session_usage_result,
+    toast_persist_failure, usage_modal_state_mut,
 };
 use super::transcript::{
     handle_hooks_list_loaded, handle_marketplace_list_loaded, handle_marketplace_updates_available,
@@ -1861,13 +1861,7 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
             session_id,
             usage,
             nonce,
-        } => handle_session_usage_result(
-            app,
-            agent_id,
-            &session_id,
-            crate::app::status_blocks::session_usage_block_text(&usage),
-            nonce,
-        ),
+        } => handle_session_usage_complete(app, agent_id, &session_id, *usage, nonce),
         TaskResult::SessionUsageFailed {
             agent_id,
             session_id,
@@ -1880,6 +1874,22 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
             format!("Couldn't load session usage: {error}"),
             nonce,
         ),
+        TaskResult::SessionUsageRefreshed {
+            agent_id,
+            session_id,
+            usage,
+        } => {
+            if let Some(usage) = usage
+                && let Some(agent) = app.agents.get_mut(&agent_id)
+                && agent.session.session_id.as_ref() == Some(&session_id)
+            {
+                agent.session_usage = Some((*usage).clone());
+                if let Some(state) = usage_modal_state_mut(agent) {
+                    state.session_usage = Some(*usage);
+                }
+            }
+            vec![]
+        }
         TaskResult::FeedbackComplete {
             agent_id,
             origin,

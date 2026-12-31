@@ -2180,3 +2180,71 @@ fn fetch_failures_surface_in_open_modal() {
     assert_eq!(state.session_error.as_deref(), Some("info boom"));
     assert_eq!(state.context_error.as_deref(), Some("ctx boom"));
 }
+
+#[test]
+fn usage_modal_seeds_cached_session_usage_and_session_switch_clears_it() {
+    use xai_grok_shell::extensions::notification::{PromptUsage, PromptUsageModel};
+
+    let mut app = test_app_with_agent();
+    let initial = PromptUsage {
+        totals: PromptUsageModel {
+            input_tokens: 10_000,
+            output_tokens: 500,
+            cached_read_tokens: 6_000,
+            model_calls: 2,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    app.agents.get_mut(&AgentId(0)).unwrap().session_usage = Some(initial.clone());
+
+    dispatch(Action::ShowUsage, &mut app);
+    assert_eq!(
+        usage_modal_state(&app).session_usage.as_ref(),
+        Some(&initial)
+    );
+
+    // Fresh SessionUsageComplete updates both cached agent.session_usage and modal state.
+    let updated = PromptUsage {
+        totals: PromptUsageModel {
+            input_tokens: 25_000,
+            output_tokens: 1_200,
+            cached_read_tokens: 18_000,
+            model_calls: 4,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let nonce = current_usage_nonce(&app);
+    dispatch(
+        Action::TaskComplete(TaskResult::SessionUsageComplete {
+            agent_id: AgentId(0),
+            session_id: "test-session".into(),
+            usage: Box::new(updated.clone()),
+            nonce,
+        }),
+        &mut app,
+    );
+    assert_eq!(
+        usage_modal_state(&app).session_usage.as_ref(),
+        Some(&updated)
+    );
+    assert_eq!(
+        app.agents
+            .get(&AgentId(0))
+            .and_then(|a| a.session_usage.as_ref()),
+        Some(&updated)
+    );
+
+    // Binding a different session clears cached session_usage.
+    app.agents
+        .get_mut(&AgentId(0))
+        .unwrap()
+        .bind_session_id("other-session".into());
+    assert!(
+        app.agents
+            .get(&AgentId(0))
+            .and_then(|a| a.session_usage.as_ref())
+            .is_none()
+    );
+}

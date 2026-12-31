@@ -13,7 +13,7 @@
 //! All requests carry `Authorization: Bearer <GBX_XAI_API_KEY>` (per-session
 //! ephemeral loopback key — never a real upstream credential).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
@@ -22,6 +22,7 @@ pub use xai_grok_env::{GBX_LANG_ENV, GBX_SKILLS_DIRS_ENV, is_zh, skills_dirs};
 
 pub const CONTROL_BASE_URL_ENV: &str = "GBX_CONTROL_BASE_URL";
 pub const CONTROL_API_KEY_ENV: &str = "GBX_XAI_API_KEY";
+pub const PROVIDER_NAME_ENV: &str = "GBX_PROVIDER_NAME";
 pub const ROLE_HEADER: &str = "x-gbx-role";
 
 const CONTROL_GET_TIMEOUT: Duration = Duration::from_secs(6);
@@ -163,40 +164,6 @@ pub struct CreditsInfo {
     pub currency: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionModelUsage {
-    #[serde(default)]
-    pub provider: String,
-    #[serde(default)]
-    pub model: String,
-    #[serde(default)]
-    pub input_tokens: i64,
-    #[serde(default)]
-    pub output_tokens: i64,
-    #[serde(default)]
-    pub cache_read_tokens: i64,
-    #[serde(default)]
-    pub cache_write_tokens: i64,
-    #[serde(default)]
-    pub requests: i64,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionUsage {
-    #[serde(default)]
-    pub models: Vec<SessionModelUsage>,
-    #[serde(default)]
-    pub total_input_tokens: i64,
-    #[serde(default)]
-    pub total_output_tokens: i64,
-    #[serde(default)]
-    pub total_cache_read_tokens: i64,
-    #[serde(default)]
-    pub total_cache_write_tokens: i64,
-    #[serde(default)]
-    pub total_requests: i64,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProxyStatus {
     #[serde(default)]
@@ -211,10 +178,6 @@ pub struct ProxyStatus {
     pub status_code: u16,
     #[serde(default)]
     pub message: String,
-    #[serde(default)]
-    pub last_cache_hit_pct: Option<f64>,
-    #[serde(default)]
-    pub session_cache_hit_pct: Option<f64>,
     #[serde(default)]
     pub last_error_kind: String,
     #[serde(default)]
@@ -288,8 +251,6 @@ pub struct UsageResponse {
     pub quotas: Vec<QuotaWindow>,
     #[serde(default)]
     pub credits: Option<CreditsInfo>,
-    #[serde(default)]
-    pub session: SessionUsage,
     #[serde(default)]
     pub proxy_log_path: String,
     #[serde(default)]
@@ -408,9 +369,133 @@ struct ErrorBody {
 }
 
 static CACHED_PROVIDERS: OnceLock<RwLock<Option<ProvidersResponse>>> = OnceLock::new();
+static ACTIVE_PROVIDER: OnceLock<RwLock<Option<String>>> = OnceLock::new();
+static PROVIDER_MODEL_NAMES: OnceLock<RwLock<HashMap<String, HashMap<String, String>>>> =
+    OnceLock::new();
 
 fn providers_cache() -> &'static RwLock<Option<ProvidersResponse>> {
     CACHED_PROVIDERS.get_or_init(|| RwLock::new(None))
+}
+
+fn active_provider_store() -> &'static RwLock<Option<String>> {
+    ACTIVE_PROVIDER.get_or_init(|| RwLock::new(None))
+}
+
+fn provider_model_names_store() -> &'static RwLock<HashMap<String, HashMap<String, String>>> {
+    PROVIDER_MODEL_NAMES.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+/// Active GBX provider name for runtime token attribution: checks in-memory
+/// `ACTIVE_PROVIDER`, then `cached_providers().active`, then `GBX_PROVIDER_NAME`.
+pub fn active_provider_name() -> Option<String> {
+    if let Ok(guard) = active_provider_store().read()
+        && let Some(name) = guard.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    {
+        return Some(name.to_string());
+    }
+    if let Some(cached) = cached_providers() {
+        let active = cached.active.trim();
+        if !active.is_empty() {
+            return Some(active.to_string());
+        }
+    }
+    std::env::var(PROVIDER_NAME_ENV)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// Update the in-memory active GBX provider name (ignores blank values).
+pub fn set_active_provider_name(name: impl Into<String>) {
+    let trimmed = name.into().trim().to_string();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = active_provider_store().write() {
+        *guard = Some(trimmed);
+    }
+}
+
+/// Register `(raw_id, display_name)` mappings for a specific provider (case-insensitive on
+/// both provider and raw model ID; ignores entries with blank ID or blank display name).
+pub fn register_provider_model_names(provider: &str, entries: &[(String, String)]) {
+    let prov_key = provider.trim().to_ascii_lowercase();
+    if prov_key.is_empty() || entries.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = provider_model_names_store().write() {
+        let table = guard.entry(prov_key).or_default();
+        for (raw_id, display_name) in entries {
+            let id_key = raw_id.trim().to_ascii_lowercase();
+            let display = display_name.trim();
+            if !id_key.is_empty() && !display.is_empty() {
+                table.insert(id_key, display.to_string());
+            }
+        }
+    }
+}
+
+/// Look up a registered wrapped human-facing display model name for `(provider, raw_id)`,
+/// returning `None` when no display name is known.
+pub fn lookup_display_model_name_for_provider(
+    provider: Option<&str>,
+    raw_id: &str,
+) -> Option<String> {
+    let trimmed_id = raw_id.trim();
+    if trimmed_id.is_empty() {
+        return None;
+    }
+    let id_key = trimmed_id.to_ascii_lowercase();
+    let prov = provider.map(str::trim).filter(|s| !s.is_empty())?;
+    let prov_key = prov.to_ascii_lowercase();
+    if let Ok(guard) = provider_model_names_store().read()
+        && let Some(found) = guard.get(&prov_key).and_then(|m| m.get(&id_key))
+        && !found.trim().is_empty()
+    {
+        return Some(found.clone());
+    }
+    if let Some(cached) = cached_providers()
+        && let Some(summary) = cached
+            .providers
+            .iter()
+            .find(|p| p.name.trim().eq_ignore_ascii_case(prov))
+        && let Some(opt) = summary
+            .model_options
+            .iter()
+            .find(|m| m.id.trim().eq_ignore_ascii_case(trimmed_id))
+    {
+        let name = opt.name.trim();
+        if !name.is_empty() {
+            return Some(name.to_string());
+        }
+    }
+    None
+}
+
+/// Resolve a wrapped human-facing display model name for `(provider, raw_id)`,
+/// falling back to `raw_id.trim().to_string()` when unknown.
+pub fn display_model_name_for_provider(provider: Option<&str>, raw_id: &str) -> String {
+    lookup_display_model_name_for_provider(provider, raw_id)
+        .unwrap_or_else(|| raw_id.trim().to_string())
+}
+
+fn register_model_options(provider: &str, options: &[ModelOption]) {
+    if provider.trim().is_empty() || options.is_empty() {
+        return;
+    }
+    let entries: Vec<(String, String)> = options
+        .iter()
+        .filter_map(|m| {
+            let id = m.id.trim();
+            let name = m.name.trim();
+            if id.is_empty() || name.is_empty() {
+                None
+            } else {
+                Some((id.to_string(), name.to_string()))
+            }
+        })
+        .collect();
+    register_provider_model_names(provider, &entries);
 }
 
 /// Return the most recently fetched `ProvidersResponse` snapshot for synchronous UI pickers.
@@ -421,23 +506,53 @@ pub fn cached_providers() -> Option<ProvidersResponse> {
         .and_then(|guard| guard.clone())
 }
 
-/// Update the in-memory `ProvidersResponse` snapshot.
+/// Update the in-memory `ProvidersResponse` snapshot and refresh provider attribution maps.
 pub fn set_cached_providers(resp: ProvidersResponse) {
+    if !resp.active.trim().is_empty() {
+        set_active_provider_name(&resp.active);
+    }
+    for p in &resp.providers {
+        register_model_options(&p.name, &p.model_options);
+    }
     if let Ok(mut guard) = providers_cache().write() {
         *guard = Some(resp);
     }
 }
 
-/// Clear the in-memory `ProvidersResponse` snapshot (tests only).
+/// Reset all in-memory provider/model attribution and cache state (tests only).
 #[cfg(test)]
-pub fn clear_cached_providers() {
+pub fn reset_attribution_state_for_tests() {
     if let Ok(mut guard) = providers_cache().write() {
         *guard = None;
     }
+    if let Ok(mut guard) = active_provider_store().write() {
+        *guard = None;
+    }
+    if let Ok(mut guard) = provider_model_names_store().write() {
+        guard.clear();
+    }
+}
+
+/// Clear the in-memory `ProvidersResponse` snapshot and attribution state (tests only).
+#[cfg(test)]
+pub fn clear_cached_providers() {
+    reset_attribution_state_for_tests();
 }
 
 /// Update cached active provider & models immediately after a successful switch.
 fn update_cached_after_switch(switched: &SwitchProviderResponse) {
+    if !switched.provider.name.trim().is_empty() {
+        set_active_provider_name(&switched.provider.name);
+        register_model_options(&switched.provider.name, &switched.model_options);
+        let default_id = switched.default_model.trim();
+        let default_name = switched.default_model_name.trim();
+        if !default_id.is_empty() && !default_name.is_empty() {
+            register_provider_model_names(
+                &switched.provider.name,
+                &[(default_id.to_string(), default_name.to_string())],
+            );
+        }
+    }
     if let Ok(mut guard) = providers_cache().write()
         && let Some(cache) = guard.as_mut()
     {
@@ -516,11 +631,15 @@ fn decode_http_error(status: reqwest::StatusCode, body: &[u8]) -> String {
     }
 }
 
-/// Fetch active provider plan/quota and authoritative proxy session token totals.
+/// Fetch active provider plan/quota and transport proxy status.
 pub async fn fetch_usage(force_refresh: bool) -> Result<UsageResponse, String> {
     let base =
         control_base_url().ok_or_else(|| "GBX control gateway is not configured".to_string())?;
-    fetch_usage_from(&base, control_api_key().as_deref(), force_refresh).await
+    let resp = fetch_usage_from(&base, control_api_key().as_deref(), force_refresh).await?;
+    if !resp.provider.name.trim().is_empty() {
+        set_active_provider_name(&resp.provider.name);
+    }
+    Ok(resp)
 }
 
 pub async fn fetch_usage_from(
@@ -969,11 +1088,6 @@ pub fn format_usage_summary_text(resp: &UsageResponse) -> String {
         lines.push("  No provider quota configured.".to_string());
     }
 
-    if let Some(session_text) = format_session_usage_text(resp) {
-        lines.push(String::new());
-        lines.push(session_text);
-    }
-
     if !resp.proxy_log_path.is_empty() {
         lines.push(format!("Proxy log: {}", resp.proxy_log_path));
     }
@@ -984,48 +1098,6 @@ pub fn format_usage_summary_text(resp: &UsageResponse) -> String {
 /// Format a token count compactly (`1.5M`, `63.5K`, `850`).
 pub fn format_tokens_compact(n: i64) -> String {
     format_tokens(n)
-}
-
-/// Format a per-model usage label as `<provider> / <model>` when `provider` is
-/// present, falling back to `<model>` when `provider` is empty.
-pub fn format_session_model_label(m: &SessionModelUsage) -> String {
-    let provider = m.provider.trim();
-    let model = m.model.trim();
-    if provider.is_empty() {
-        model.to_string()
-    } else if model.is_empty() {
-        provider.to_string()
-    } else {
-        format!("{provider} / {model}")
-    }
-}
-
-/// Format cumulative proxy-measured token usage for this session, if any requests ran.
-pub fn format_session_usage_text(resp: &UsageResponse) -> Option<String> {
-    let s = &resp.session;
-    if s.total_requests <= 0 && s.models.is_empty() {
-        return None;
-    }
-    let mut lines = vec![format!(
-        "GBX proxy usage ({} reqs): {} in · {} out · {} cache read · {} cache write",
-        s.total_requests,
-        format_tokens(s.total_input_tokens),
-        format_tokens(s.total_output_tokens),
-        format_tokens(s.total_cache_read_tokens),
-        format_tokens(s.total_cache_write_tokens),
-    )];
-    for m in &s.models {
-        lines.push(format!(
-            "  {} ({} reqs): {} in / {} out (cache r:{} w:{})",
-            format_session_model_label(m),
-            m.requests,
-            format_tokens(m.input_tokens),
-            format_tokens(m.output_tokens),
-            format_tokens(m.cache_read_tokens),
-            format_tokens(m.cache_write_tokens),
-        ));
-    }
-    Some(lines.join("\n"))
 }
 
 /// Format the provider list returned by `GET /gbx/v1/providers` for scrollback output.
@@ -1088,23 +1160,6 @@ mod tests {
                 "cap_usd": 20.0,
                 "currency": "USD"
             },
-            "session": {
-                "models": [
-                    {
-                        "model": "gpt-5.4",
-                        "input_tokens": 12000,
-                        "output_tokens": 2500,
-                        "cache_read_tokens": 4000,
-                        "cache_write_tokens": 0,
-                        "requests": 3
-                    }
-                ],
-                "total_input_tokens": 12000,
-                "total_output_tokens": 2500,
-                "total_cache_read_tokens": 4000,
-                "total_cache_write_tokens": 0,
-                "total_requests": 3
-            },
             "proxy_log_path": "/tmp/gbx-proxy.log"
         }"#;
         let parsed: UsageResponse = serde_json::from_str(raw).unwrap();
@@ -1112,7 +1167,6 @@ mod tests {
         assert_eq!(parsed.quotas.len(), 1);
         assert_eq!(parsed.quotas[0].used_pct, 42.5);
         assert_eq!(parsed.credits.as_ref().unwrap().balance_usd, Some(11.5));
-        assert_eq!(parsed.session.total_requests, 3);
         assert_eq!(parsed.proxy_log_path, "/tmp/gbx-proxy.log");
 
         let summary = format_usage_summary_text(&parsed);
@@ -1120,7 +1174,6 @@ mod tests {
         assert!(summary.contains("Credit limit: 42% (resets Apr 1, 00:00)"));
         assert!(summary.contains("Balance: $11.50"));
         assert!(summary.contains("Spend: $8.50 / $20.00"));
-        assert!(summary.contains("GBX proxy usage (3 reqs): 12.0K in"));
         assert!(summary.contains("Proxy log: /tmp/gbx-proxy.log"));
     }
 
@@ -1239,48 +1292,117 @@ mod tests {
     }
 
     #[test]
-    fn session_usage_renders_provider_slash_model_and_falls_back_when_empty() {
-        let raw = r#"{
-            "provider": {"name": "cc", "protocol": "openai-chat"},
-            "session": {
-                "models": [
-                    {
-                        "provider": "qoder-yuwenhaibo@foxmail.com",
-                        "model": "DeepSeek-Flash",
-                        "input_tokens": 63500,
-                        "output_tokens": 2000,
-                        "cache_read_tokens": 118500,
-                        "cache_write_tokens": 0,
-                        "requests": 4
-                    },
-                    {
-                        "model": "deepseek-v4.1-flash",
-                        "input_tokens": 10000,
-                        "output_tokens": 500,
-                        "cache_read_tokens": 0,
-                        "cache_write_tokens": 0,
-                        "requests": 1
-                    }
-                ],
-                "total_input_tokens": 73500,
-                "total_output_tokens": 2500,
-                "total_cache_read_tokens": 118500,
-                "total_cache_write_tokens": 0,
-                "total_requests": 5
-            }
-        }"#;
-        let parsed: UsageResponse = serde_json::from_str(raw).unwrap();
-        let summary = format_usage_summary_text(&parsed);
-        assert!(
-            summary.contains(
-                "  qoder-yuwenhaibo@foxmail.com / DeepSeek-Flash (4 reqs): 63.5K in / 2.0K out (cache r:118.5K w:0)"
-            ),
-            "missing provider/model row:\n{summary}"
+    #[serial_test::serial]
+    fn provider_attribution_tracks_env_cache_switch_and_isolated_model_names() {
+        reset_attribution_state_for_tests();
+        {
+            let _env = xai_grok_env::EnvVarGuard::remove(PROVIDER_NAME_ENV);
+            assert_eq!(active_provider_name(), None);
+        }
+        {
+            let _env = xai_grok_env::EnvVarGuard::set(PROVIDER_NAME_ENV, "qoder");
+            assert_eq!(active_provider_name().as_deref(), Some("qoder"));
+
+            // In-memory active provider takes precedence over env fallback.
+            set_active_provider_name("cc");
+            assert_eq!(active_provider_name().as_deref(), Some("cc"));
+        }
+
+        // set_cached_providers populates active provider and per-provider model display maps.
+        reset_attribution_state_for_tests();
+        set_cached_providers(ProvidersResponse {
+            active: "qoder".into(),
+            providers: vec![
+                ProviderSummary {
+                    name: "qoder".into(),
+                    default_model: "auto".into(),
+                    model_options: vec![
+                        ModelOption {
+                            id: "dfmodel".into(),
+                            name: "DeepSeek-Flash".into(),
+                            ..Default::default()
+                        },
+                        ModelOption {
+                            id: "auto".into(),
+                            name: "Auto".into(),
+                            ..Default::default()
+                        },
+                    ],
+                    active: true,
+                    ..Default::default()
+                },
+                ProviderSummary {
+                    name: "cc".into(),
+                    default_model: "deepseek-v4.1-flash".into(),
+                    model_options: vec![ModelOption {
+                        id: "auto".into(),
+                        name: "Auto".into(),
+                        ..Default::default()
+                    }],
+                    active: false,
+                    ..Default::default()
+                },
+            ],
+        });
+        assert_eq!(active_provider_name().as_deref(), Some("qoder"));
+        assert_eq!(
+            display_model_name_for_provider(Some("qoder"), "DFMODEL"),
+            "DeepSeek-Flash"
         );
-        assert!(
-            summary.contains("  deepseek-v4.1-flash (1 reqs): 10.0K in / 500 out (cache r:0 w:0)"),
-            "missing fallback model row:\n{summary}"
+        assert_eq!(
+            display_model_name_for_provider(Some("qoder"), "auto"),
+            "Auto"
         );
+        // Provider maps stay isolated: qoder's `dfmodel` does not bleed into `cc`.
+        assert_eq!(
+            display_model_name_for_provider(Some("cc"), "dfmodel"),
+            "dfmodel"
+        );
+
+        // Hot-switch updates active provider and registers its model options even for new names.
+        update_cached_after_switch(&SwitchProviderResponse {
+            provider: UsageProviderInfo {
+                name: "cc".into(),
+                ..Default::default()
+            },
+            default_model: "deepseek-v4.1-flash".into(),
+            default_model_name: "DeepSeek V4.1 Flash".into(),
+            model_options: vec![ModelOption {
+                id: "deepseek-v4.1-flash".into(),
+                name: "DeepSeek V4.1 Flash".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        assert_eq!(active_provider_name().as_deref(), Some("cc"));
+        assert_eq!(
+            display_model_name_for_provider(Some("cc"), "deepseek-v4.1-flash"),
+            "DeepSeek V4.1 Flash"
+        );
+        // Previous provider's mapping remains intact for historical lookups.
+        assert_eq!(
+            display_model_name_for_provider(Some("qoder"), "dfmodel"),
+            "DeepSeek-Flash"
+        );
+
+        // Manual registration ignores empty display names.
+        register_provider_model_names(
+            "cc",
+            &[
+                ("empty-name".into(), "   ".into()),
+                ("custom-id".into(), "Custom Display".into()),
+            ],
+        );
+        assert_eq!(
+            display_model_name_for_provider(Some("cc"), "empty-name"),
+            "empty-name"
+        );
+        assert_eq!(
+            display_model_name_for_provider(Some("cc"), "custom-id"),
+            "Custom Display"
+        );
+
+        reset_attribution_state_for_tests();
     }
 
     #[test]
@@ -1417,8 +1539,6 @@ mod tests {
                 "retry_after_sec": 4,
                 "status_code": 429,
                 "message": "Retrying 2/3 (HTTP 429)",
-                "last_cache_hit_pct": 86.5,
-                "session_cache_hit_pct": 74.0,
                 "last_error_kind": "rate_limit",
                 "updated_at": "2026-12-31T00:00:00Z"
             }
@@ -1430,8 +1550,6 @@ mod tests {
         assert_eq!(st.max_attempts, 3);
         assert_eq!(st.retry_after_sec, 4);
         assert_eq!(st.status_code, 429);
-        assert_eq!(st.last_cache_hit_pct, Some(86.5));
-        assert_eq!(st.session_cache_hit_pct, Some(74.0));
         assert_eq!(st.last_error_kind, "rate_limit");
     }
 
@@ -1486,8 +1604,7 @@ mod tests {
                         "status": {
                             "state": "rate_limited",
                             "status_code": 429,
-                            "last_error_kind": "rate_limit",
-                            "session_cache_hit_pct": 81.2
+                            "last_error_kind": "rate_limit"
                         },
                         "suggested_providers": ["claude", "openrouter"]
                     }"#
@@ -1535,7 +1652,7 @@ mod tests {
         let st = fetch_status_from(&base, Some("test-token")).await.unwrap();
         assert_eq!(st.provider, "codex");
         assert_eq!(st.status.state, "rate_limited");
-        assert_eq!(st.status.session_cache_hit_pct, Some(81.2));
+        assert_eq!(st.status.last_error_kind, "rate_limit");
         assert_eq!(st.suggested_providers, vec!["claude", "openrouter"]);
 
         let log_off = fetch_log_state_from(&base, Some("test-token"))

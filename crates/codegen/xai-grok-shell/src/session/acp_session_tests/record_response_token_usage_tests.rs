@@ -393,3 +393,173 @@ async fn stashes_per_turn_usage_in_chat_state() {
         })
         .await;
 }
+
+fn response_with_model_and_cache(
+    model_id: Option<&str>,
+    prompt_tokens: u32,
+    completion_tokens: u32,
+    cached_prompt_tokens: u32,
+) -> ConversationResponse {
+    let mut item = ConversationItem::assistant("ok");
+    if let ConversationItem::Assistant(ref mut a) = item {
+        a.model_id = model_id.map(str::to_owned);
+    }
+    ConversationResponse {
+        items: vec![item],
+        stop_reason: None,
+        usage: Some(TokenUsage {
+            prompt_tokens,
+            completion_tokens,
+            total_tokens: prompt_tokens + completion_tokens,
+            reasoning_tokens: 0,
+            cached_prompt_tokens,
+            cache_creation_prompt_tokens: 0,
+        }),
+        cost_usd_ticks: None,
+        message_chunks_emitted: 1,
+        doom_loop_signals: Vec::new(),
+        stop_message: None,
+        message_id: None,
+        raw_stop_reason: None,
+        stop_sequence: None,
+    }
+}
+
+/// Multi-provider hot-switch under GBX attributes each model call to `<provider> / <display_name>`
+/// (never raw `dfmodel`) without cross-provider collisions, while computing `cache_hit_pct()`.
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial]
+async fn gbx_multi_provider_hot_switch_records_attributed_display_model_names() {
+    struct ResetGuard;
+    impl Drop for ResetGuard {
+        fn drop(&mut self) {
+            crate::gbx_control::reset_attribution_state_for_tests();
+        }
+    }
+    let _reset = ResetGuard;
+    let _env = xai_grok_env::EnvVarGuard::remove(crate::gbx_control::PROVIDER_NAME_ENV);
+    crate::gbx_control::reset_attribution_state_for_tests();
+
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let (gateway_tx, _) =
+                tokio::sync::mpsc::unbounded_channel::<xai_acp_lib::AcpClientMessage>();
+            let (persistence_tx, _) = tokio::sync::mpsc::unbounded_channel::<PersistenceMsg>();
+            let actor = create_test_actor(0, 256_000, 85, gateway_tx, persistence_tx).await;
+
+            // Provider A: qoder (dfmodel -> DeepSeek-Flash, auto -> Auto)
+            crate::gbx_control::set_active_provider_name("qoder");
+            crate::gbx_control::register_provider_model_names(
+                "qoder",
+                &[
+                    ("dfmodel".into(), "DeepSeek-Flash".into()),
+                    ("auto".into(), "Auto".into()),
+                ],
+            );
+            actor.record_response_token_usage(
+                &response_with_model_and_cache(Some("dfmodel"), 1000, 100, 800),
+                Some(20),
+            );
+            actor.record_response_token_usage(
+                &response_with_model_and_cache(Some("auto"), 500, 50, 200),
+                Some(10),
+            );
+
+            // Hot-switch to Provider B: cc (deepseek-v4.1-flash, auto -> Auto)
+            crate::gbx_control::set_active_provider_name("cc");
+            crate::gbx_control::register_provider_model_names(
+                "cc",
+                &[("auto".into(), "Auto".into())],
+            );
+            actor.record_response_token_usage(
+                &response_with_model_and_cache(Some("deepseek-v4.1-flash"), 1000, 200, 500),
+                Some(30),
+            );
+            actor.record_response_token_usage(
+                &response_with_model_and_cache(Some("auto"), 500, 50, 0),
+                Some(15),
+            );
+
+            let ledger = actor
+                .chat_state_handle
+                .try_get_session_usage()
+                .await
+                .expect("chat-state alive");
+            let prompt_usage = crate::extensions::notification::PromptUsage::from(&ledger);
+
+            assert_eq!(prompt_usage.model_usage.len(), 4);
+            assert!(
+                !prompt_usage.model_usage.contains_key("dfmodel"),
+                "raw dfmodel wire id must not leak into model_usage: {:?}",
+                prompt_usage.model_usage.keys().collect::<Vec<_>>()
+            );
+
+            let qoder_df = &prompt_usage.model_usage["qoder / DeepSeek-Flash"];
+            assert_eq!(qoder_df.provider.as_deref(), Some("qoder"));
+            assert_eq!(qoder_df.model_name.as_deref(), Some("DeepSeek-Flash"));
+            assert_eq!(qoder_df.input_tokens, 1000);
+            assert_eq!(qoder_df.output_tokens, 100);
+            assert_eq!(
+                qoder_df.display_label("qoder / DeepSeek-Flash"),
+                "qoder / DeepSeek-Flash"
+            );
+
+            let qoder_auto = &prompt_usage.model_usage["qoder / Auto"];
+            assert_eq!(qoder_auto.provider.as_deref(), Some("qoder"));
+            assert_eq!(qoder_auto.model_name.as_deref(), Some("Auto"));
+            assert_eq!(qoder_auto.input_tokens, 500);
+
+            let cc_ds = &prompt_usage.model_usage["cc / deepseek-v4.1-flash"];
+            assert_eq!(cc_ds.provider.as_deref(), Some("cc"));
+            assert_eq!(cc_ds.model_name.as_deref(), Some("deepseek-v4.1-flash"));
+            assert_eq!(cc_ds.input_tokens, 1000);
+
+            let cc_auto = &prompt_usage.model_usage["cc / Auto"];
+            assert_eq!(cc_auto.provider.as_deref(), Some("cc"));
+            assert_eq!(cc_auto.model_name.as_deref(), Some("Auto"));
+            assert_eq!(cc_auto.input_tokens, 500);
+
+            // Total cached = 800 + 200 + 500 + 0 = 1500 out of 3000 input -> 50.0%
+            assert_eq!(prompt_usage.cache_hit_pct(), Some(50.0));
+        })
+        .await;
+}
+
+/// Outside GBX (`active_provider_name() == None`), model usage keeps exact upstream raw keys
+/// with no `provider` or `modelName` fields.
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial]
+async fn non_gbx_record_response_token_usage_preserves_upstream_wire_format() {
+    let _env = xai_grok_env::EnvVarGuard::remove(crate::gbx_control::PROVIDER_NAME_ENV);
+    crate::gbx_control::reset_attribution_state_for_tests();
+
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let (gateway_tx, _) =
+                tokio::sync::mpsc::unbounded_channel::<xai_acp_lib::AcpClientMessage>();
+            let (persistence_tx, _) = tokio::sync::mpsc::unbounded_channel::<PersistenceMsg>();
+            let actor = create_test_actor(0, 256_000, 85, gateway_tx, persistence_tx).await;
+
+            actor.record_response_token_usage(
+                &response_with_model_and_cache(Some("grok-build"), 400, 40, 0),
+                Some(12),
+            );
+
+            let ledger = actor
+                .chat_state_handle
+                .try_get_session_usage()
+                .await
+                .expect("chat-state alive");
+            let prompt_usage = crate::extensions::notification::PromptUsage::from(&ledger);
+            assert!(prompt_usage.model_usage.contains_key("grok-build"));
+            let row = &prompt_usage.model_usage["grok-build"];
+            assert_eq!(row.provider, None);
+            assert_eq!(row.model_name, None);
+            let json = serde_json::to_value(&prompt_usage).unwrap();
+            assert!(json.pointer("/modelUsage/grok-build/provider").is_none());
+            assert!(json.pointer("/modelUsage/grok-build/modelName").is_none());
+        })
+        .await;
+}

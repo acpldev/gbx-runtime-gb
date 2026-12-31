@@ -43,6 +43,7 @@ impl AgentView {
             self.last_applied_event_seq = None;
             self.last_applied_xai_event_seq = None;
             self.deferred_subagent_finishes.clear();
+            self.session_usage = None;
             self.clear_minimal_btw_lifecycle();
             self.clear_kept_plan();
         }
@@ -80,6 +81,7 @@ impl AgentView {
         if self.session.session_id.take().is_some() {
             self.session_binding_epoch = self.session_binding_epoch.wrapping_add(1);
             self.deferred_subagent_finishes.clear();
+            self.session_usage = None;
             self.clear_minimal_btw_lifecycle();
             self.clear_kept_plan();
         }
@@ -206,6 +208,7 @@ impl AgentView {
             credit_balance: None,
             auto_topup: None,
             gbx_proxy_status: None,
+            session_usage: None,
             pending_switch_after_compact: None,
             session_has_images: false,
             goal_state: None,

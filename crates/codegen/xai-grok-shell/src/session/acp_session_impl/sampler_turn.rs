@@ -2247,12 +2247,46 @@ impl SessionActor {
             self.chat_state_handle
                 .record_token_usage(u64::from(u.total_tokens));
             self.chat_state_handle.record_last_turn_usage(u.clone());
-            self.chat_state_handle.record_model_call_usage(
-                response.assistant().and_then(|a| a.model_id.clone()),
-                u.clone(),
-                api_duration_ms,
-                response.cost_usd_ticks,
-            );
+            let response_model_id = response.assistant().and_then(|a| a.model_id.clone());
+            if let Some(prov) = crate::gbx_control::active_provider_name() {
+                let raw_id = response_model_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        let current = self.models_manager.current_model_id().0;
+                        let trimmed = current.trim();
+                        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                    });
+                let (bucket_key, display_name) = match raw_id {
+                    Some(raw) => {
+                        let display = crate::gbx_control::lookup_display_model_name_for_provider(
+                            Some(&prov),
+                            &raw,
+                        )
+                        .or_else(|| self.models_manager.display_name_for_raw_id(&raw))
+                        .unwrap_or(raw);
+                        (Some(format!("{prov} / {display}")), Some(display))
+                    }
+                    None => (None, None),
+                };
+                self.chat_state_handle.record_model_call_usage_attributed(
+                    bucket_key,
+                    Some(prov),
+                    display_name,
+                    u.clone(),
+                    api_duration_ms,
+                    response.cost_usd_ticks,
+                );
+            } else {
+                self.chat_state_handle.record_model_call_usage(
+                    response_model_id,
+                    u.clone(),
+                    api_duration_ms,
+                    response.cost_usd_ticks,
+                );
+            }
             self.signals_handle()
                 .record_token_usage(u.completion_tokens, u.reasoning_tokens);
         } else if self.tool_context.task_output_token_budget.is_some() {

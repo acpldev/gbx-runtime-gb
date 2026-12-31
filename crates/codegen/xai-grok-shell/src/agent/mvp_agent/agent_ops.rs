@@ -3705,6 +3705,15 @@ impl MvpAgent {
             .filter(|s| !s.is_empty())
             .or_else(|| active_provider.map(|p| p.name.clone()))
             .unwrap_or_default();
+        if !provider_name.is_empty() {
+            crate::gbx_control::set_active_provider_name(&provider_name);
+            let entries: Vec<(String, String)> = model_state
+                .available_models
+                .iter()
+                .map(|m| (m.model_id.0.to_string(), m.name.clone()))
+                .collect();
+            crate::gbx_control::register_provider_model_names(&provider_name, &entries);
+        }
         let default_model_out = target_model_id
             .as_ref()
             .map(|id| id.0.to_string())

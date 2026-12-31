@@ -195,6 +195,7 @@ impl ModelsManagerBuilder {
     }
 
     pub(crate) fn build(self) -> ModelsManager {
+        register_gbx_model_names(&self.models);
         let has_session = self.auth_manager.current_or_expired().is_some();
         let fetch_auth = ModelFetchAuth::resolve(&self.cfg.endpoints, has_session);
         let current_reasoning_effort = self.cfg.models.default_reasoning_effort;
@@ -450,6 +451,35 @@ impl ModelsManager {
             .models
             .get(id)
             .and_then(|entry| entry.info.name.clone())
+    }
+
+    /// Resolve a human-facing display name for `raw_id` from the live catalog, matching
+    /// either the catalog key or the underlying wire `model` slug case-insensitively.
+    pub fn display_name_for_raw_id(&self, raw_id: &str) -> Option<String> {
+        let target = raw_id.trim();
+        if target.is_empty() {
+            return None;
+        }
+        let cat = self.inner.catalog.read();
+        if let Some(entry) = cat.models.get(target)
+            && let Some(name) = entry
+                .info
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            return Some(name.to_string());
+        }
+        cat.models
+            .iter()
+            .find(|(k, e)| {
+                k.eq_ignore_ascii_case(target) || e.info.model.eq_ignore_ascii_case(target)
+            })
+            .and_then(|(_, e)| e.info.name.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
     }
 
     pub fn endpoints(&self) -> config::EndpointsConfig {
@@ -1279,6 +1309,7 @@ impl ModelsManager {
             cat.has_fetched_real_catalog = true;
             cat.prefetched = Some(models);
             cat.models = resolve_model_catalog(cfg, cat.prefetched.clone());
+            register_gbx_model_names(&cat.models);
             cat.etag = new_etag;
             cat.allowlist_excludes_all = allowlist_matches_nothing(cfg, &cat.models);
             // In the lock: the flag and its mirror can't desync vs `clear()`.
@@ -1427,6 +1458,31 @@ impl ModelsManager {
             );
             self.set_current_model_id_internal(new_id);
         }
+    }
+}
+
+fn register_gbx_model_names(models: &IndexMap<String, ModelEntry>) {
+    let Some(provider) = crate::gbx_control::active_provider_name() else {
+        return;
+    };
+    let mut entries = Vec::with_capacity(models.len() * 2);
+    for (key, entry) in models {
+        if let Some(name) = entry
+            .info
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            entries.push((key.clone(), name.to_string()));
+            let wire = entry.info.model.trim();
+            if !wire.is_empty() && !wire.eq_ignore_ascii_case(key) {
+                entries.push((wire.to_string(), name.to_string()));
+            }
+        }
+    }
+    if !entries.is_empty() {
+        crate::gbx_control::register_provider_model_names(&provider, &entries);
     }
 }
 

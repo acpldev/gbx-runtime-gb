@@ -213,6 +213,202 @@ pub(crate) fn session_usage_block_text(
         rows,
     )
 }
+/// Bilingual runtime-sourced `/usage` block for GBX sessions (omits `Cost: not available`,
+/// displays `<provider> / <wrapped_display_model>`, and surfaces prompt cache hit %).
+pub(crate) fn gbx_session_usage_block_text(
+    usage: &xai_grok_shell::extensions::notification::PromptUsage,
+) -> String {
+    gbx_session_usage_block_text_for(usage, crate::gbx_i18n::is_zh())
+}
+
+pub(crate) fn gbx_session_usage_block_text_for(
+    usage: &xai_grok_shell::extensions::notification::PromptUsage,
+    zh: bool,
+) -> String {
+    use xai_grok_shell::extensions::notification::ticks_to_usd;
+    use xai_grok_shell::gbx_control::format_tokens_compact;
+
+    let t = &usage.totals;
+    if t.model_calls == 0 && usage.model_usage.is_empty() {
+        return if usage.usage_is_incomplete {
+            crate::gbx_i18n::t_for(
+                zh,
+                "会话用量：尚未记录，但统计不完整，可能偏低。",
+                "Session usage: none recorded, but tracking is incomplete and may under-count.",
+            )
+            .to_string()
+        } else {
+            crate::gbx_i18n::t_for(
+                zh,
+                "会话用量：当前会话尚未发起模型调用。",
+                "Session usage: no model calls yet in this session.",
+            )
+            .to_string()
+        };
+    }
+
+    let mut rows = Vec::new();
+    let input_str = group_thousands(t.input_tokens);
+    let mut input_details: Vec<String> = Vec::new();
+    if t.cached_read_tokens > 0 {
+        let cached_str = group_thousands(t.cached_read_tokens);
+        if let Some(pct) = usage.cache_hit_pct() {
+            if zh {
+                input_details.push(format!("{cached_str} 命中缓存，{pct:.0}%"));
+            } else {
+                input_details.push(format!("{cached_str} cached, {pct:.0}%"));
+            }
+        } else if zh {
+            input_details.push(format!("{cached_str} 命中缓存"));
+        } else {
+            input_details.push(format!("{cached_str} cached"));
+        }
+    }
+    if t.cache_creation_tokens > 0 {
+        let write_str = group_thousands(t.cache_creation_tokens);
+        if zh {
+            input_details.push(format!("{write_str} 缓存写入"));
+        } else {
+            input_details.push(format!("{write_str} cache write"));
+        }
+    }
+    if zh {
+        if input_details.is_empty() {
+            rows.push(format!("  输入 Token：{input_str}"));
+        } else {
+            rows.push(format!(
+                "  输入 Token：{input_str}（{}）",
+                input_details.join("，")
+            ));
+        }
+    } else if input_details.is_empty() {
+        rows.push(format!("  Input tokens:   {input_str}"));
+    } else {
+        rows.push(format!(
+            "  Input tokens:   {input_str} ({})",
+            input_details.join(", ")
+        ));
+    }
+
+    let out_str = group_thousands(t.output_tokens);
+    if t.reasoning_tokens > 0 {
+        let reason_str = group_thousands(t.reasoning_tokens);
+        if zh {
+            rows.push(format!("  输出 Token：{out_str}（{reason_str} 推理）"));
+        } else {
+            rows.push(format!(
+                "  Output tokens:  {out_str} ({reason_str} reasoning)"
+            ));
+        }
+    } else if zh {
+        rows.push(format!("  输出 Token：{out_str}"));
+    } else {
+        rows.push(format!("  Output tokens:  {out_str}"));
+    }
+
+    if zh {
+        rows.push(format!("  总计 Token：{}", group_thousands(t.total_tokens)));
+        rows.push(format!(
+            "  模型调用：{} 次 · API 耗时：{}",
+            group_thousands(t.model_calls),
+            format_duration(std::time::Duration::from_millis(t.api_duration_ms)),
+        ));
+    } else {
+        rows.push(format!(
+            "  Total tokens:   {}",
+            group_thousands(t.total_tokens)
+        ));
+        rows.push(format!(
+            "  Model calls:    {} · API time: {}",
+            group_thousands(t.model_calls),
+            format_duration(std::time::Duration::from_millis(t.api_duration_ms)),
+        ));
+    }
+
+    if let Some(ticks) = t.cost_usd_ticks {
+        if zh {
+            rows.push(format!("  费用：${:.4}", ticks_to_usd(ticks)));
+        } else {
+            rows.push(format!("  Cost:           ${:.4}", ticks_to_usd(ticks)));
+        }
+    }
+
+    let show_by_model = usage.model_usage.len() > 1
+        || usage
+            .model_usage
+            .values()
+            .any(|m| m.provider.as_deref().is_some_and(|p| !p.trim().is_empty()));
+    if show_by_model {
+        rows.push(String::new());
+        rows.push(crate::gbx_i18n::t_for(zh, "  按模型分布：", "  By model:").to_string());
+        for (key, m) in &usage.model_usage {
+            let label = m.display_label(key);
+            let m_in = format_tokens_compact(m.input_tokens as i64);
+            let m_out = format_tokens_compact(m.output_tokens as i64);
+            let mut cache_parts: Vec<String> = Vec::new();
+            if m.cached_read_tokens > 0 {
+                let cr = format_tokens_compact(m.cached_read_tokens as i64);
+                cache_parts.push(if zh {
+                    format!("读:{cr}")
+                } else {
+                    format!("r:{cr}")
+                });
+            }
+            if m.cache_creation_tokens > 0 {
+                let cw = format_tokens_compact(m.cache_creation_tokens as i64);
+                cache_parts.push(if zh {
+                    format!("写:{cw}")
+                } else {
+                    format!("w:{cw}")
+                });
+            }
+            let cache_suffix = if cache_parts.is_empty() {
+                String::new()
+            } else if zh {
+                format!("（缓存 {}）", cache_parts.join(" "))
+            } else {
+                format!(" (cache {})", cache_parts.join(" "))
+            };
+            let cost_suffix = m
+                .cost_usd_ticks
+                .map(|ticks| format!(" · ${:.4}", ticks_to_usd(ticks)))
+                .unwrap_or_default();
+            if zh {
+                rows.push(format!(
+                    "    {label}（{} 次请求）：输入 {m_in} / 输出 {m_out}{cache_suffix}{cost_suffix}",
+                    m.model_calls
+                ));
+            } else {
+                let req_word = if m.model_calls == 1 { "req" } else { "reqs" };
+                rows.push(format!(
+                    "    {label} ({} {req_word}): {m_in} in / {m_out} out{cache_suffix}{cost_suffix}",
+                    m.model_calls
+                ));
+            }
+        }
+    }
+
+    if usage.usage_is_incomplete {
+        rows.push(
+            crate::gbx_i18n::t_for(
+                zh,
+                "  说明：统计可能不完整，数值可能偏低。",
+                "  Note: usage is incomplete and may under-count.",
+            )
+            .to_string(),
+        );
+    }
+
+    join_header_rows(
+        crate::gbx_i18n::t_for(
+            zh,
+            "会话用量（自启动或上次恢复起）：",
+            "Session usage (since start or last resume):",
+        )
+        .to_string(),
+        rows,
+    )
+}
 /// Formats one `By model:` row. The cost cell is omitted when `cost_usd_ticks` is `None`.
 fn format_by_model_row(
     model: &str,
@@ -277,6 +473,8 @@ mod tests {
             cost_usd_ticks: ticks,
             cost_is_partial: false,
             cost_missing_calls: 0,
+            provider: None,
+            model_name: None,
         }
     }
     #[test]
@@ -400,5 +598,91 @@ mod tests {
             format_queue_row(3, "first\nsecond\nthird"),
             "  #3  first  (+2 more lines)"
         );
+    }
+
+    #[test]
+    fn gbx_session_usage_block_formats_empty_and_incomplete_in_en_and_zh() {
+        let empty = PromptUsage::default();
+        assert_eq!(
+            gbx_session_usage_block_text_for(&empty, false),
+            "Session usage: no model calls yet in this session."
+        );
+        assert_eq!(
+            gbx_session_usage_block_text_for(&empty, true),
+            "会话用量：当前会话尚未发起模型调用。"
+        );
+
+        let incomplete = PromptUsage {
+            usage_is_incomplete: true,
+            ..Default::default()
+        };
+        assert!(gbx_session_usage_block_text_for(&incomplete, false).contains("incomplete"));
+        assert!(gbx_session_usage_block_text_for(&incomplete, true).contains("统计不完整"));
+    }
+
+    #[test]
+    fn gbx_session_usage_block_formats_cache_write_optional_cost_and_single_provider_model() {
+        let mut totals = model_row(200_000, 4_000, None);
+        totals.cached_read_tokens = 120_000;
+        totals.cache_creation_tokens = 10_000;
+        totals.reasoning_tokens = 0;
+        totals.model_calls = 1;
+        totals.api_duration_ms = 5_000;
+        let mut single = totals.clone();
+        single.provider = Some("qoder".into());
+        single.model_name = Some("DeepSeek-Flash".into());
+
+        let mut usage = PromptUsage {
+            totals,
+            ..Default::default()
+        };
+        usage
+            .model_usage
+            .insert("qoder / DeepSeek-Flash".into(), single);
+
+        let en = gbx_session_usage_block_text_for(&usage, false);
+        assert!(
+            en.contains("Input tokens:   200,000 (120,000 cached, 60%, 10,000 cache write)"),
+            "{en}"
+        );
+        assert!(en.contains("Output tokens:  4,000\n"), "{en}");
+        assert!(!en.contains("reasoning"), "{en}");
+        assert!(!en.contains("Cost:"), "{en}");
+        assert!(
+            en.contains(
+                "qoder / DeepSeek-Flash (1 req): 200.0K in / 4.0K out (cache r:120.0K w:10.0K)"
+            ),
+            "{en}"
+        );
+
+        let zh = gbx_session_usage_block_text_for(&usage, true);
+        assert!(
+            zh.contains("输入 Token：200,000（120,000 命中缓存，60%，10,000 缓存写入）"),
+            "{zh}"
+        );
+        assert!(zh.contains("输出 Token：4,000\n"), "{zh}");
+        assert!(!zh.contains("推理"), "{zh}");
+        assert!(!zh.contains("费用："), "{zh}");
+        assert!(
+            zh.contains("qoder / DeepSeek-Flash（1 次请求）：输入 200.0K / 输出 4.0K（缓存 读:120.0K 写:10.0K）"),
+            "{zh}"
+        );
+
+        // With explicit cost_usd_ticks present, render Cost / 费用.
+        usage.totals.cost_usd_ticks = Some(25_000_000);
+        assert!(
+            gbx_session_usage_block_text_for(&usage, false).contains("Cost:           $0.0025")
+        );
+        assert!(gbx_session_usage_block_text_for(&usage, true).contains("费用：$0.0025"));
+
+        // Zero cache omits cache parenthetical cleanly.
+        let no_cache = PromptUsage {
+            totals: model_row(500, 100, None),
+            ..Default::default()
+        };
+        let en_plain = gbx_session_usage_block_text_for(&no_cache, false);
+        assert!(en_plain.contains("Input tokens:   500\n"), "{en_plain}");
+        assert!(!en_plain.contains("cached"), "{en_plain}");
+        assert!(!en_plain.contains("By model:"), "{en_plain}");
     }
 }

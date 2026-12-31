@@ -178,6 +178,19 @@ impl PromptUsage {
         }
     }
 
+    /// Prompt cache hit percentage across this usage snapshot (`cached_read / input * 100.0`),
+    /// rounded to 1 decimal place and clamped to `0.0..=100.0`. Returns `None` when no cached
+    /// prompt reads were reported or `input_tokens == 0`.
+    pub fn cache_hit_pct(&self) -> Option<f64> {
+        let input = self.totals.input_tokens;
+        let cached = self.totals.cached_read_tokens;
+        if input == 0 || cached == 0 {
+            return None;
+        }
+        let pct = ((cached as f64 / input as f64) * 100.0).clamp(0.0, 100.0);
+        Some((pct * 10.0).round() / 10.0)
+    }
+
     fn is_token_empty(&self) -> bool {
         // Exhaustive destructure: a new token field must decide whether it counts as "billed something" here
         let PromptUsageModel {
@@ -192,12 +205,14 @@ impl PromptUsage {
             cost_usd_ticks: _,  // cost without usage cannot occur
             cost_is_partial: _,
             cost_missing_calls: _,
-        } = self.totals;
-        model_calls == 0
-            && input_tokens == 0
-            && output_tokens == 0
-            && cached_read_tokens == 0
-            && cache_creation_tokens == 0
+            provider: _,   // display attribution metadata
+            model_name: _, // display attribution metadata
+        } = &self.totals;
+        *model_calls == 0
+            && *input_tokens == 0
+            && *output_tokens == 0
+            && *cached_read_tokens == 0
+            && *cache_creation_tokens == 0
             && self.model_usage.is_empty()
     }
 }
@@ -238,6 +253,45 @@ pub struct PromptUsageModel {
     /// Internal accounting for `cost_is_partial` only; never on the public ACP wire.
     #[serde(default, skip_serializing)]
     pub cost_missing_calls: u64,
+    /// Originating GBX provider name when running under `gbx` (omitted outside GBX).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// Wrapped human-facing display model name when running under `gbx` (omitted outside GBX).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_name: Option<String>,
+}
+
+impl PromptUsageModel {
+    /// Human-facing per-model label: `<provider> / <model_name>` when attributed,
+    /// avoiding a duplicate `<provider> / ` prefix when `fallback_key` already carries it.
+    pub fn display_label(&self, fallback_key: &str) -> String {
+        let provider = self
+            .provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let model_name = self
+            .model_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let fallback = fallback_key.trim();
+        match (provider, model_name) {
+            (Some(prov), Some(name)) => format!("{prov} / {name}"),
+            (Some(prov), None) => {
+                let prefix = format!("{prov} / ");
+                if fallback.starts_with(&prefix) {
+                    fallback.to_string()
+                } else if fallback.is_empty() {
+                    prov.to_string()
+                } else {
+                    format!("{prov} / {fallback}")
+                }
+            }
+            (None, Some(name)) => name.to_string(),
+            (None, None) => fallback.to_string(),
+        }
+    }
 }
 
 /// One model call's token usage: the four Messages API `message.usage` fields plus `reasoning_tokens`.
@@ -287,19 +341,23 @@ impl From<&xai_chat_state::UsageTotals> for PromptUsageModel {
             api_duration_ms,
             cost_usd_ticks,
             cost_missing_calls,
-        } = *t;
+            provider,
+            model_name,
+        } = t;
         Self {
-            input_tokens,
-            output_tokens,
+            input_tokens: *input_tokens,
+            output_tokens: *output_tokens,
             total_tokens: t.total_tokens(),
-            cached_read_tokens,
-            cache_creation_tokens,
-            reasoning_tokens,
-            model_calls,
-            api_duration_ms,
-            cost_usd_ticks,
+            cached_read_tokens: *cached_read_tokens,
+            cache_creation_tokens: *cache_creation_tokens,
+            reasoning_tokens: *reasoning_tokens,
+            model_calls: *model_calls,
+            api_duration_ms: *api_duration_ms,
+            cost_usd_ticks: *cost_usd_ticks,
             cost_is_partial: t.cost_is_partial(),
-            cost_missing_calls,
+            cost_missing_calls: *cost_missing_calls,
+            provider: provider.clone(),
+            model_name: model_name.clone(),
         }
     }
 }
@@ -360,7 +418,17 @@ pub(crate) fn project_result_usage(result: &mut serde_json::Value, usage: &Promp
         cost_usd_ticks,
         cost_is_partial,
         cost_missing_calls: _, // internal partiality count; the flag suffices
-    } = usage.totals;
+        provider: _,           // dropped: not part of the frozen headless shape
+        model_name: _,         // dropped: not part of the frozen headless shape
+    } = &usage.totals;
+    let input_tokens = *input_tokens;
+    let output_tokens = *output_tokens;
+    let total_tokens = *total_tokens;
+    let cached_read_tokens = *cached_read_tokens;
+    let cache_creation_tokens = *cache_creation_tokens;
+    let reasoning_tokens = *reasoning_tokens;
+    let cost_usd_ticks = *cost_usd_ticks;
+    let cost_is_partial = *cost_is_partial;
     result.insert(
         "usage".into(),
         serde_json::json!({
@@ -405,7 +473,16 @@ pub(crate) fn project_result_usage(result: &mut serde_json::Value, usage: &Promp
                 cost_usd_ticks,
                 cost_is_partial,
                 cost_missing_calls: _,
-            } = *m;
+                provider: _,   // dropped: reduced per-model schema
+                model_name: _, // dropped: reduced per-model schema
+            } = m;
+            let input_tokens = *input_tokens;
+            let output_tokens = *output_tokens;
+            let cached_read_tokens = *cached_read_tokens;
+            let cache_creation_tokens = *cache_creation_tokens;
+            let model_calls = *model_calls;
+            let cost_usd_ticks = *cost_usd_ticks;
+            let cost_is_partial = *cost_is_partial;
             let mut entry = serde_json::json!({
                 "inputTokens": uncached_input_tokens(input_tokens, cached_read_tokens)
                     .saturating_sub(cache_creation_tokens),

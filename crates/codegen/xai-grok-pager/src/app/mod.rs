@@ -470,6 +470,8 @@ pub(crate) struct ExitInfo {
     pub model: Option<String>,
     /// Human-facing display name for the active model at exit time (if non-empty).
     pub model_name: Option<String>,
+    /// Cumulative runtime token usage (`x.ai/session/usage`) exported in `GBX_EXIT_META_FILE`.
+    pub session_usage: Option<xai_grok_shell::extensions::notification::PromptUsage>,
     /// Session tail the user can take in at a glance; `Some` exactly when it should print.
     /// The decision whether to print lives at the sole construction site, `finish_run`.
     pub summary: Option<ExitSummary>,
@@ -1346,7 +1348,116 @@ fn exit_meta_payload(info: &ExitInfo) -> serde_json::Value {
             serde_json::Value::String(model_name.to_string()),
         );
     }
+    if let Some(usage) = info.session_usage.as_ref().and_then(exit_usage_json) {
+        map.insert("usage".to_string(), usage);
+    }
     serde_json::Value::Object(map)
+}
+
+/// Project runtime [`PromptUsage`] into the `GBX_EXIT_META_FILE` `"usage"` schema
+/// consumed by `gbx`'s `ExitMeta.Usage` (`ExitUsage` / `ExitUsageModel`).
+fn exit_usage_json(
+    usage: &xai_grok_shell::extensions::notification::PromptUsage,
+) -> Option<serde_json::Value> {
+    let t = &usage.totals;
+    if t.model_calls == 0
+        && t.input_tokens == 0
+        && t.output_tokens == 0
+        && t.cached_read_tokens == 0
+        && t.cache_creation_tokens == 0
+        && t.reasoning_tokens == 0
+        && usage.model_usage.is_empty()
+    {
+        return None;
+    }
+
+    let mut models = Vec::with_capacity(usage.model_usage.len());
+    for (key, m) in &usage.model_usage {
+        let provider = m
+            .provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let model = m
+            .model_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                let raw = key.trim();
+                if let Some(prov) = provider {
+                    let prefix = format!("{prov} / ");
+                    if let Some(stripped) = raw.strip_prefix(&prefix) {
+                        return stripped.trim().to_string();
+                    }
+                }
+                raw.to_string()
+            });
+        let mut entry = serde_json::Map::new();
+        if let Some(prov) = provider {
+            entry.insert(
+                "provider".to_string(),
+                serde_json::Value::String(prov.to_string()),
+            );
+        }
+        entry.insert("model".to_string(), serde_json::Value::String(model));
+        entry.insert(
+            "input_tokens".to_string(),
+            serde_json::Value::from(m.input_tokens),
+        );
+        entry.insert(
+            "output_tokens".to_string(),
+            serde_json::Value::from(m.output_tokens),
+        );
+        entry.insert(
+            "cache_read_tokens".to_string(),
+            serde_json::Value::from(m.cached_read_tokens),
+        );
+        entry.insert(
+            "cache_write_tokens".to_string(),
+            serde_json::Value::from(m.cache_creation_tokens),
+        );
+        entry.insert(
+            "reasoning_tokens".to_string(),
+            serde_json::Value::from(m.reasoning_tokens),
+        );
+        entry.insert(
+            "requests".to_string(),
+            serde_json::Value::from(m.model_calls),
+        );
+        models.push(serde_json::Value::Object(entry));
+    }
+
+    let mut obj = serde_json::Map::new();
+    obj.insert(
+        "input_tokens".to_string(),
+        serde_json::Value::from(t.input_tokens),
+    );
+    obj.insert(
+        "output_tokens".to_string(),
+        serde_json::Value::from(t.output_tokens),
+    );
+    obj.insert(
+        "cache_read_tokens".to_string(),
+        serde_json::Value::from(t.cached_read_tokens),
+    );
+    obj.insert(
+        "cache_write_tokens".to_string(),
+        serde_json::Value::from(t.cache_creation_tokens),
+    );
+    obj.insert(
+        "reasoning_tokens".to_string(),
+        serde_json::Value::from(t.reasoning_tokens),
+    );
+    obj.insert(
+        "requests".to_string(),
+        serde_json::Value::from(t.model_calls),
+    );
+    if !models.is_empty() {
+        obj.insert("models".to_string(), serde_json::Value::Array(models));
+    }
+    Some(serde_json::Value::Object(obj))
 }
 
 /// Write structured exit metadata to `GBX_EXIT_META_FILE` when configured by `gbx`.
@@ -2440,6 +2551,7 @@ mod tests {
             minimal,
             model: None,
             model_name: None,
+            session_usage: None,
             summary: None,
         }
     }
@@ -2468,6 +2580,7 @@ mod tests {
             minimal: false,
             model: None,
             model_name: None,
+            session_usage: None,
             summary: Some(ExitSummary {
                 title: "Fix flaky CI test".to_string(),
                 last_prompt: Some("make the suite deterministic".to_string()),
@@ -2496,6 +2609,7 @@ mod tests {
             minimal: false,
             model: None,
             model_name: None,
+            session_usage: None,
             summary: Some(ExitSummary {
                 title: "t".repeat(50),
                 last_prompt: Some("p".repeat(50)),
@@ -2577,5 +2691,128 @@ mod tests {
         });
         assert_eq!(with_model["model"], "dfmodel");
         assert_eq!(with_model["model_name"], "DeepSeek-V4-Flash");
+        assert!(with_model.get("usage").is_none());
+    }
+
+    #[test]
+    fn exit_meta_payload_serializes_runtime_usage_matching_gbx_schema() {
+        use xai_grok_shell::extensions::notification::{PromptUsage, PromptUsageModel};
+
+        // Empty usage is omitted.
+        let empty = exit_meta_payload(&ExitInfo {
+            session_usage: Some(PromptUsage::default()),
+            ..bare_exit_info("sess-empty", false)
+        });
+        assert!(empty.get("usage").is_none());
+
+        let mut model_usage = indexmap::IndexMap::new();
+        model_usage.insert(
+            "qoder-yuwenhaibo@foxmail.com / DeepSeek-Flash".to_string(),
+            PromptUsageModel {
+                provider: Some("qoder-yuwenhaibo@foxmail.com".into()),
+                model_name: Some("DeepSeek-Flash".into()),
+                input_tokens: 182_000,
+                output_tokens: 2_005,
+                total_tokens: 184_005,
+                cached_read_tokens: 118_500,
+                cache_creation_tokens: 0,
+                reasoning_tokens: 0,
+                model_calls: 4,
+                ..Default::default()
+            },
+        );
+        // Fallback key with provider prefix but model_name == None must strip leading "prov / ".
+        model_usage.insert(
+            "cc / deepseek-v4.1-flash".to_string(),
+            PromptUsageModel {
+                provider: Some("cc".into()),
+                model_name: None,
+                input_tokens: 403_824,
+                output_tokens: 3_607,
+                total_tokens: 407_431,
+                cached_read_tokens: 334_684,
+                cache_creation_tokens: 1_200,
+                reasoning_tokens: 1_763,
+                model_calls: 6,
+                ..Default::default()
+            },
+        );
+        let usage = PromptUsage {
+            totals: PromptUsageModel {
+                input_tokens: 585_824,
+                output_tokens: 5_612,
+                total_tokens: 591_436,
+                cached_read_tokens: 453_184,
+                cache_creation_tokens: 1_200,
+                reasoning_tokens: 1_763,
+                model_calls: 10,
+                ..Default::default()
+            },
+            model_usage,
+            num_turns: 3,
+            usage_is_incomplete: false,
+        };
+
+        let payload = exit_meta_payload(&ExitInfo {
+            model: Some("deepseek-v4.1-flash".into()),
+            model_name: Some("deepseek-v4.1-flash".into()),
+            session_usage: Some(usage),
+            ..bare_exit_info("sess-usage", false)
+        });
+        let u = payload.get("usage").expect("usage present");
+        assert_eq!(u["input_tokens"], 585_824);
+        assert_eq!(u["output_tokens"], 5_612);
+        assert_eq!(u["cache_read_tokens"], 453_184);
+        assert_eq!(u["cache_write_tokens"], 1_200);
+        assert_eq!(u["reasoning_tokens"], 1_763);
+        assert_eq!(u["requests"], 10);
+
+        let models = u["models"].as_array().expect("models array");
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0]["provider"], "qoder-yuwenhaibo@foxmail.com");
+        assert_eq!(models[0]["model"], "DeepSeek-Flash");
+        assert_eq!(models[0]["input_tokens"], 182_000);
+        assert_eq!(models[0]["output_tokens"], 2_005);
+        assert_eq!(models[0]["cache_read_tokens"], 118_500);
+        assert_eq!(models[0]["cache_write_tokens"], 0);
+        assert_eq!(models[0]["reasoning_tokens"], 0);
+        assert_eq!(models[0]["requests"], 4);
+
+        assert_eq!(models[1]["provider"], "cc");
+        assert_eq!(models[1]["model"], "deepseek-v4.1-flash");
+        assert_eq!(models[1]["cache_write_tokens"], 1_200);
+        assert_eq!(models[1]["reasoning_tokens"], 1_763);
+        assert_eq!(models[1]["requests"], 6);
+
+        // Unattributed model omits "provider" key completely.
+        let mut unattributed = indexmap::IndexMap::new();
+        unattributed.insert(
+            "grok-4".to_string(),
+            PromptUsageModel {
+                provider: None,
+                model_name: None,
+                input_tokens: 1_000,
+                output_tokens: 200,
+                model_calls: 1,
+                ..Default::default()
+            },
+        );
+        let unattr_payload = exit_meta_payload(&ExitInfo {
+            session_usage: Some(PromptUsage {
+                totals: PromptUsageModel {
+                    input_tokens: 1_000,
+                    output_tokens: 200,
+                    model_calls: 1,
+                    ..Default::default()
+                },
+                model_usage: unattributed,
+                ..Default::default()
+            }),
+            ..bare_exit_info("sess-unattr", false)
+        });
+        let unattr_models = unattr_payload["usage"]["models"].as_array().unwrap();
+        assert_eq!(unattr_models.len(), 1);
+        assert!(unattr_models[0].get("provider").is_none());
+        assert_eq!(unattr_models[0]["model"], "grok-4");
     }
 }

@@ -32,7 +32,7 @@ pub struct CreditBalance {
     /// `Some(true)` means the unified pool and buy-credits UX; `Some(false)` means the legacy on-demand (PAYG) UX.
     pub is_unified_billing_user: Option<bool>,
     /// Populated when running under `gbx` (`GBX_CONTROL_BASE_URL`). Carries provider
-    /// metadata, quota windows, credits, proxy session token totals, and log path.
+    /// metadata, quota windows, credits, proxy transport status, and log path.
     pub gbx_usage: Option<xai_grok_shell::gbx_control::UsageResponse>,
 }
 
@@ -287,9 +287,21 @@ pub fn credit_bar_line(balance: &CreditBalance, hovered: bool, theme: &Theme) ->
 /// Like [`credit_bar_line`], but returns `None` for gateway/chat-kind sessions so the status bar never implies Build sampler / coding-credit usage.
 pub fn credit_bar_line_for_session(
     balance: &CreditBalance,
+    hovered: bool,
+    theme: &Theme,
+    gateway_chat: bool,
+) -> Option<Line<'static>> {
+    credit_bar_line_for_session_with_usage(balance, hovered, theme, gateway_chat, None)
+}
+
+/// Like [`credit_bar_line_for_session`], with optional live runtime [`PromptUsage`]
+/// to render the prompt cache hit pill (`cache 86%` / `缓存 86%`).
+pub fn credit_bar_line_for_session_with_usage(
+    balance: &CreditBalance,
     _hovered: bool,
     theme: &Theme,
     gateway_chat: bool,
+    session_usage: Option<&xai_grok_shell::extensions::notification::PromptUsage>,
 ) -> Option<Line<'static>> {
     if gateway_chat {
         return None;
@@ -351,7 +363,7 @@ pub fn credit_bar_line_for_session(
         };
         let style = Style::default().fg(color).bg(theme.bg_base);
         let mut spans = vec![Span::styled(text, style)];
-        if let Some(cache_pill) = format_cache_hit_pill(gbx.proxy_status.as_ref()) {
+        if let Some(cache_pill) = format_cache_hit_pill(session_usage) {
             spans.push(Span::styled(
                 format!(" · {cache_pill}"),
                 Style::default().fg(theme.text_secondary).bg(theme.bg_base),
@@ -374,22 +386,21 @@ pub fn credit_bar_line_for_session(
     Some(Line::from(Span::styled(text, style)))
 }
 
-/// Format the compact prompt-cache hit pill (`cache 86%` / `缓存 86%`) when > 0%.
+/// Format the compact prompt-cache hit pill (`cache 86%` / `缓存 86%`) from runtime
+/// [`PromptUsage::cache_hit_pct`] when > 0%.
 pub fn format_cache_hit_pill(
-    status: Option<&xai_grok_shell::gbx_control::ProxyStatus>,
+    usage: Option<&xai_grok_shell::extensions::notification::PromptUsage>,
 ) -> Option<String> {
-    format_cache_hit_pill_for(status, crate::gbx_i18n::is_zh())
+    format_cache_hit_pill_for(usage, crate::gbx_i18n::is_zh())
 }
 
 pub fn format_cache_hit_pill_for(
-    status: Option<&xai_grok_shell::gbx_control::ProxyStatus>,
+    usage: Option<&xai_grok_shell::extensions::notification::PromptUsage>,
     zh: bool,
 ) -> Option<String> {
-    let st = status?;
-    let pct = st
-        .session_cache_hit_pct
-        .filter(|p| p.is_finite() && *p > 0.0)
-        .or_else(|| st.last_cache_hit_pct.filter(|p| p.is_finite() && *p > 0.0))?;
+    let pct = usage
+        .and_then(|u| u.cache_hit_pct())
+        .filter(|p| p.is_finite() && *p > 0.0)?;
     Some(format!(
         "{} {:.0}%",
         crate::gbx_i18n::t_for(zh, "缓存", "cache"),
@@ -950,7 +961,7 @@ mod tests {
     #[test]
     fn gbx_usage_renders_provider_status_and_summary() {
         use xai_grok_shell::gbx_control::{
-            CreditsInfo, QuotaWindow, SessionUsage, UsageProviderInfo, UsageResponse,
+            CreditsInfo, QuotaWindow, UsageProviderInfo, UsageResponse,
         };
         let resp = UsageResponse {
             provider: UsageProviderInfo {
@@ -972,7 +983,6 @@ mod tests {
                 cap_usd: Some(20.0),
                 currency: "USD".into(),
             }),
-            session: SessionUsage::default(),
             proxy_log_path: "/tmp/proxy.log".into(),
             error: String::new(),
             proxy_status: None,
@@ -994,9 +1004,7 @@ mod tests {
 
     #[test]
     fn gbx_credit_quota_window_renders_remaining_credits_pill() {
-        use xai_grok_shell::gbx_control::{
-            QuotaWindow, SessionUsage, UsageProviderInfo, UsageResponse,
-        };
+        use xai_grok_shell::gbx_control::{QuotaWindow, UsageProviderInfo, UsageResponse};
         let resp = UsageResponse {
             provider: UsageProviderInfo {
                 name: "qoder".into(),
@@ -1015,7 +1023,6 @@ mod tests {
                 unit: "credits".into(),
             }],
             credits: None,
-            session: SessionUsage::default(),
             proxy_log_path: String::new(),
             error: String::new(),
             proxy_status: None,
@@ -1033,25 +1040,33 @@ mod tests {
 
     #[test]
     fn gbx_cache_hit_pill_renders_when_positive_in_en_and_zh() {
-        use xai_grok_shell::gbx_control::{
-            ProxyStatus, QuotaWindow, SessionUsage, UsageProviderInfo, UsageResponse,
-        };
-        let st = ProxyStatus {
-            session_cache_hit_pct: Some(86.4),
-            last_cache_hit_pct: Some(91.0),
+        use xai_grok_shell::extensions::notification::{PromptUsage, PromptUsageModel};
+        use xai_grok_shell::gbx_control::{QuotaWindow, UsageProviderInfo, UsageResponse};
+
+        let usage = PromptUsage {
+            totals: PromptUsageModel {
+                input_tokens: 100_000,
+                cached_read_tokens: 86_400,
+                model_calls: 2,
+                ..Default::default()
+            },
             ..Default::default()
         };
         assert_eq!(
-            format_cache_hit_pill_for(Some(&st), false).as_deref(),
+            format_cache_hit_pill_for(Some(&usage), false).as_deref(),
             Some("cache 86%")
         );
         assert_eq!(
-            format_cache_hit_pill_for(Some(&st), true).as_deref(),
+            format_cache_hit_pill_for(Some(&usage), true).as_deref(),
             Some("缓存 86%")
         );
-        let zero = ProxyStatus {
-            session_cache_hit_pct: Some(0.0),
-            last_cache_hit_pct: Some(0.0),
+        let zero = PromptUsage {
+            totals: PromptUsageModel {
+                input_tokens: 100_000,
+                cached_read_tokens: 0,
+                model_calls: 1,
+                ..Default::default()
+            },
             ..Default::default()
         };
         assert!(format_cache_hit_pill_for(Some(&zero), false).is_none());
@@ -1074,14 +1089,14 @@ mod tests {
                 unit: "credits".into(),
             }],
             credits: None,
-            session: SessionUsage::default(),
             proxy_log_path: String::new(),
             error: String::new(),
-            proxy_status: Some(st),
+            proxy_status: None,
         };
         let b = credit_balance_from_gbx_usage(resp);
         let theme = Theme::default();
-        let line = credit_bar_line(&b, false, &theme);
+        let line = credit_bar_line_for_session_with_usage(&b, false, &theme, false, Some(&usage))
+            .expect("gbx credit bar renders");
         let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
         assert_eq!(text, "qoder: 2,997 left (1%) · cache 86%");
     }

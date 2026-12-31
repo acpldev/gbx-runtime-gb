@@ -122,4 +122,113 @@ mod tests {
             Some(&serde_json::json!(true))
         );
     }
+
+    #[test]
+    fn response_preserves_provider_model_name_and_computes_cache_hit_pct() {
+        let mut ledger = UsageLedger::default();
+        ledger.record_main_loop_call_attributed(
+            "qoder / DeepSeek-Flash",
+            Some("qoder".into()),
+            Some("DeepSeek-Flash".into()),
+            &TokenUsage {
+                prompt_tokens: 1000,
+                completion_tokens: 100,
+                total_tokens: 1100,
+                reasoning_tokens: 0,
+                cached_prompt_tokens: 750,
+                cache_creation_prompt_tokens: 0,
+            },
+            Some(40),
+            None,
+        );
+        ledger.record_main_loop_call_attributed(
+            "cc / Auto",
+            Some("cc".into()),
+            Some("Auto".into()),
+            &TokenUsage {
+                prompt_tokens: 1000,
+                completion_tokens: 200,
+                total_tokens: 1200,
+                reasoning_tokens: 0,
+                cached_prompt_tokens: 500,
+                cache_creation_prompt_tokens: 0,
+            },
+            Some(60),
+            None,
+        );
+        let usage = PromptUsage::from(&ledger);
+        assert_eq!(usage.totals.provider, None);
+        assert_eq!(usage.totals.model_name, None);
+        assert_eq!(usage.cache_hit_pct(), Some(62.5));
+
+        let qoder_row = &usage.model_usage["qoder / DeepSeek-Flash"];
+        assert_eq!(qoder_row.provider.as_deref(), Some("qoder"));
+        assert_eq!(qoder_row.model_name.as_deref(), Some("DeepSeek-Flash"));
+        assert_eq!(
+            qoder_row.display_label("qoder / DeepSeek-Flash"),
+            "qoder / DeepSeek-Flash"
+        );
+
+        let cc_row = &usage.model_usage["cc / Auto"];
+        assert_eq!(cc_row.provider.as_deref(), Some("cc"));
+        assert_eq!(cc_row.model_name.as_deref(), Some("Auto"));
+        assert_eq!(cc_row.display_label("cc / Auto"), "cc / Auto");
+
+        // Fallback display_label edge cases:
+        let prov_only = crate::extensions::notification::PromptUsageModel {
+            provider: Some("qoder".into()),
+            ..Default::default()
+        };
+        assert_eq!(prov_only.display_label("dfmodel"), "qoder / dfmodel");
+        assert_eq!(
+            prov_only.display_label("qoder / DeepSeek-Flash"),
+            "qoder / DeepSeek-Flash"
+        );
+        let name_only = crate::extensions::notification::PromptUsageModel {
+            model_name: Some("DeepSeek-Flash".into()),
+            ..Default::default()
+        };
+        assert_eq!(name_only.display_label("dfmodel"), "DeepSeek-Flash");
+        let unattributed = crate::extensions::notification::PromptUsageModel::default();
+        assert_eq!(unattributed.display_label("grok-build"), "grok-build");
+
+        let v = serde_json::to_value(&SessionUsageResponse { usage }).unwrap();
+        assert!(v.pointer("/usage/provider").is_none());
+        assert!(v.pointer("/usage/modelName").is_none());
+        assert_eq!(
+            v.pointer("/usage/modelUsage/qoder ~1 DeepSeek-Flash/provider"),
+            Some(&serde_json::json!("qoder"))
+        );
+        assert_eq!(
+            v.pointer("/usage/modelUsage/qoder ~1 DeepSeek-Flash/modelName"),
+            Some(&serde_json::json!("DeepSeek-Flash"))
+        );
+        let rt: SessionUsageResponse = serde_json::from_value(v).unwrap();
+        assert_eq!(rt.usage.cache_hit_pct(), Some(62.5));
+        assert_eq!(
+            rt.usage.model_usage["cc / Auto"].provider.as_deref(),
+            Some("cc")
+        );
+        assert_eq!(
+            rt.usage.model_usage["cc / Auto"].model_name.as_deref(),
+            Some("Auto")
+        );
+
+        // Zero cached tokens yields None.
+        let mut empty_cache = UsageLedger::default();
+        empty_cache.record_main_loop_call("grok-build", &self::usage(500, 50), None, None);
+        let plain = PromptUsage::from(&empty_cache);
+        assert_eq!(plain.cache_hit_pct(), None);
+        let plain_json = serde_json::to_value(&plain).unwrap();
+        assert!(
+            plain_json
+                .pointer("/modelUsage/grok-build/provider")
+                .is_none()
+        );
+        assert!(
+            plain_json
+                .pointer("/modelUsage/grok-build/modelName")
+                .is_none()
+        );
+    }
 }

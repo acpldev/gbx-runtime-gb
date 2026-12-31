@@ -1943,6 +1943,15 @@ pub(super) fn handle_prompt_response(
             });
         }
 
+        if xai_grok_shell::gbx_control::is_configured()
+            && let Some(session_id) = agent.session.session_id.clone()
+        {
+            effects.push(Effect::RefreshSessionUsage {
+                agent_id,
+                session_id,
+            });
+        }
+
         effects.push(Effect::FetchBilling {
             agent_id,
             silent: true,

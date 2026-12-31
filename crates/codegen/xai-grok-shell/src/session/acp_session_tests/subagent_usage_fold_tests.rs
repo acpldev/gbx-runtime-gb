@@ -854,3 +854,64 @@ async fn drain_timeout_forfeits_background_and_sticky() {
         })
         .await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn subagent_usage_fold_preserves_provider_and_display_model_attribution() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let actor = make_actor().await;
+            *actor.current_prompt_id.lock().unwrap() = Some("p-gbx".into());
+
+            let attributed_rows = vec![
+                (
+                    "qoder / DeepSeek-Flash".to_string(),
+                    xai_chat_state::UsageTotals {
+                        input_tokens: 800,
+                        output_tokens: 80,
+                        cached_read_tokens: 600,
+                        model_calls: 2,
+                        provider: Some("qoder".into()),
+                        model_name: Some("DeepSeek-Flash".into()),
+                        ..Default::default()
+                    },
+                ),
+                (
+                    "cc / Auto".to_string(),
+                    xai_chat_state::UsageTotals {
+                        input_tokens: 200,
+                        output_tokens: 20,
+                        cached_read_tokens: 100,
+                        model_calls: 1,
+                        provider: Some("cc".into()),
+                        model_name: Some("Auto".into()),
+                        ..Default::default()
+                    },
+                ),
+            ];
+            assert_eq!(
+                actor
+                    .record_subagent_usage(&attributed_rows, Some("p-gbx"), false)
+                    .await,
+                Ok(super::updates::SubagentUsageApply::AttributedToPrompt)
+            );
+
+            let ledger = actor
+                .chat_state_handle
+                .try_get_session_usage()
+                .await
+                .expect("chat-state alive");
+            let usage = crate::extensions::notification::PromptUsage::from(&ledger);
+            assert_eq!(usage.totals.provider, None);
+            assert_eq!(usage.totals.model_name, None);
+            assert_eq!(usage.cache_hit_pct(), Some(70.0));
+            let qoder = &usage.model_usage["qoder / DeepSeek-Flash"];
+            assert_eq!(qoder.provider.as_deref(), Some("qoder"));
+            assert_eq!(qoder.model_name.as_deref(), Some("DeepSeek-Flash"));
+            assert_eq!(qoder.input_tokens, 800);
+            let cc = &usage.model_usage["cc / Auto"];
+            assert_eq!(cc.provider.as_deref(), Some("cc"));
+            assert_eq!(cc.model_name.as_deref(), Some("Auto"));
+            assert_eq!(cc.input_tokens, 200);
+        })
+        .await;
+}

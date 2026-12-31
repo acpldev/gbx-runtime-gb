@@ -80,6 +80,7 @@ pub(super) fn open_usage_info_modal(
         },
     );
     state.fetch_nonce = nonce;
+    state.session_usage = agent.session_usage.clone();
 
     let mut effects = Vec::new();
     if let Some(session_id) = session_id {
@@ -368,6 +369,40 @@ pub(super) fn dispatch_show_usage(app: &mut AppView) -> Vec<Effect> {
             append_consumer_billing_surface(app, id)
         }
     }
+}
+
+/// Cache runtime [`PromptUsage`] on the agent and route it into the open usage modal or minimal scrollback.
+/// Stale results (for a replaced session) are dropped.
+pub(super) fn handle_session_usage_complete(
+    app: &mut AppView,
+    agent_id: AgentId,
+    session_id: &acp::SessionId,
+    usage: xai_grok_shell::extensions::notification::PromptUsage,
+    nonce: u64,
+) -> Vec<Effect> {
+    let text = if xai_grok_shell::gbx_control::is_configured() {
+        crate::app::status_blocks::gbx_session_usage_block_text(&usage)
+    } else {
+        crate::app::status_blocks::session_usage_block_text(&usage)
+    };
+    if let Some(agent) = app.agents.get_mut(&agent_id) {
+        if agent.session.session_id.as_ref() != Some(session_id) {
+            return vec![];
+        }
+        agent.session_usage = Some(usage.clone());
+        if !app.screen_mode.is_minimal() {
+            if let Some(state) = usage_modal_state_mut(agent)
+                && state.fetch_nonce == nonce
+            {
+                state.session_usage = Some(usage);
+                state.session_usage_text = Some(text);
+            }
+            return vec![];
+        }
+    } else if !app.screen_mode.is_minimal() {
+        return vec![];
+    }
+    commit_session_usage_block(app, agent_id, session_id, text)
 }
 
 /// Route a session-usage result (success or failure text) into the open usage modal, or into scrollback in minimal mode.

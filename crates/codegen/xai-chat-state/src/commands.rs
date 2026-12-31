@@ -109,6 +109,8 @@ pub enum ChatStateCommand {
 
     RecordModelCallUsage {
         model_id: Option<String>,
+        provider: Option<String>,
+        model_name: Option<String>,
         usage: TokenUsage,
         api_duration_ms: Option<u64>,
         cost_usd_ticks: Option<i64>,

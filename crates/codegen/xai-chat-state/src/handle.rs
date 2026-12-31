@@ -163,8 +163,29 @@ impl ChatStateHandle {
         api_duration_ms: Option<u64>,
         cost_usd_ticks: Option<i64>,
     ) {
+        self.record_model_call_usage_attributed(
+            model_id,
+            None,
+            None,
+            usage,
+            api_duration_ms,
+            cost_usd_ticks,
+        );
+    }
+
+    pub fn record_model_call_usage_attributed(
+        &self,
+        model_id: Option<String>,
+        provider: Option<String>,
+        model_name: Option<String>,
+        usage: TokenUsage,
+        api_duration_ms: Option<u64>,
+        cost_usd_ticks: Option<i64>,
+    ) {
         let _ = self.cmd_tx.send(ChatStateCommand::RecordModelCallUsage {
             model_id,
+            provider,
+            model_name,
             usage,
             api_duration_ms,
             cost_usd_ticks,

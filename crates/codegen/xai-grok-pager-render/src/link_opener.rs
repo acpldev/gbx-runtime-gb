@@ -9,7 +9,7 @@ use crate::terminal::hyperlinks::SchemeFilter;
 /// Outcome of attempting to open a URL in the system browser/handler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenUrlResult {
-    /// Opener was launched (or `GROK_TEST_OPEN_URL_FILE` recorded the URL).
+    /// Opener was launched (or `GBX_GROK_TEST_OPEN_URL_FILE` recorded the URL).
     Opened,
     /// Scheme was rejected by the safety filter.
     RejectedScheme,
@@ -69,7 +69,7 @@ pub fn open_url(url: &str) -> bool {
             .open(&path)
             .and_then(|mut f| writeln!(f, "{url}"))
         {
-            tracing::warn!(error = %e, path, "GROK_TEST_OPEN_URL_FILE write failed");
+            tracing::warn!(error = %e, path, "GBX_GROK_TEST_OPEN_URL_FILE write failed");
             return false;
         }
         return true;

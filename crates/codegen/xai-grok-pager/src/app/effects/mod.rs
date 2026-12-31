@@ -3596,6 +3596,14 @@ pub(crate) fn execute(
                     } else {
                         None
                     };
+                    let runtime_cache_hit_pct = if gbx_usage.is_some() {
+                        fetch_session_usage(&session_id, &tx)
+                            .await
+                            .ok()
+                            .and_then(|u| u.cache_hit_pct())
+                    } else {
+                        None
+                    };
                     match fetch_session_info(&session_id, &tx).await {
                         Ok(info) => {
                             let title = lookup_session_title(&session_id, &info.cwd)
@@ -3606,7 +3614,11 @@ pub(crate) fn execute(
                                 show_resolved_model,
                             );
                             if let Some(gbx) = gbx_usage.as_ref() {
-                                append_gbx_session_info_fields(&mut fields, gbx);
+                                append_gbx_session_info_fields(
+                                    &mut fields,
+                                    gbx,
+                                    runtime_cache_hit_pct,
+                                );
                             }
                             let mut text = format_session_info(
                                 &info,
@@ -3616,7 +3628,11 @@ pub(crate) fn execute(
                                 api_key_env_set,
                             );
                             if let Some(gbx) = gbx_usage.as_ref() {
-                                append_gbx_session_info_text(&mut text, gbx);
+                                append_gbx_session_info_text(
+                                    &mut text,
+                                    gbx,
+                                    runtime_cache_hit_pct,
+                                );
                             }
                             TaskResult::SessionInfoComplete {
                                 agent_id,
@@ -3872,6 +3888,17 @@ pub(crate) fn execute(
                         }
                     }
                 });
+        }
+        Effect::RefreshSessionUsage { agent_id, session_id } => {
+            let tx = acp_tx.clone();
+            tasks.spawn(async move {
+                let usage = fetch_session_usage(&session_id, &tx).await.ok().map(Box::new);
+                TaskResult::SessionUsageRefreshed {
+                    agent_id,
+                    session_id,
+                    usage,
+                }
+            });
         }
         Effect::SendFeedback {
             agent_id,
@@ -5357,7 +5384,7 @@ async fn fetch_session_info(
     envelope.result.ok_or_else(|| "session info response missing result".to_string())
 }
 /// Fetch [`PromptUsage`] via `x.ai/session/usage` (bare response, no envelope).
-async fn fetch_session_usage(
+pub(crate) async fn fetch_session_usage(
     session_id: &acp::SessionId,
     tx: &AcpAgentTx,
 ) -> Result<xai_grok_shell::extensions::notification::PromptUsage, String> {
@@ -5534,6 +5561,7 @@ fn format_session_info(
 fn append_gbx_session_info_fields(
     fields: &mut Vec<SessionInfoField>,
     gbx: &xai_grok_shell::gbx_control::UsageResponse,
+    cache_hit_pct: Option<f64>,
 ) {
     if !gbx.provider.name.is_empty() {
         let value = if !gbx.provider.protocol.is_empty() {
@@ -5554,11 +5582,7 @@ fn append_gbx_session_info_fields(
             compact: true,
         });
     }
-    if let Some(pct) = gbx.proxy_status.as_ref().and_then(|st| {
-        st.session_cache_hit_pct
-            .filter(|p| p.is_finite() && *p > 0.0)
-            .or_else(|| st.last_cache_hit_pct.filter(|p| p.is_finite() && *p > 0.0))
-    }) {
+    if let Some(pct) = cache_hit_pct.filter(|p| p.is_finite() && *p > 0.0) {
         fields.push(SessionInfoField {
             label: crate::gbx_i18n::t("缓存命中", "Cache Hit"),
             value: format!("{:.0}%", pct.clamp(0.0, 100.0)),
@@ -5577,9 +5601,10 @@ fn append_gbx_session_info_fields(
 fn append_gbx_session_info_text(
     out: &mut String,
     gbx: &xai_grok_shell::gbx_control::UsageResponse,
+    cache_hit_pct: Option<f64>,
 ) {
     let mut extra = Vec::new();
-    append_gbx_session_info_fields(&mut extra, gbx);
+    append_gbx_session_info_fields(&mut extra, gbx, cache_hit_pct);
     for field in extra {
         out.push_str("\n  ");
         out.push_str(field.label);
