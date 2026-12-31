@@ -127,18 +127,14 @@ jobs:
           cargo test --locked -p xai-grok-version
           cargo clippy --locked -p xai-grok-version -- -D warnings
 
-  build:
+  build-linux:
     name: Build ${{ matrix.name }}
     needs: prepare
     runs-on: ${{ matrix.runner }}
-    continue-on-error: ${{ matrix.allow_failure }}
-    timeout-minutes: ${{ matrix.timeout_minutes }}
+    timeout-minutes: 120
     env:
       # Space-separated target=asset pairs built on this runner.
-      # macOS targets run in parallel on macos-latest as best-effort jobs so
-      # macOS runner capacity issues do not block Linux releases; missing
-      # darwin assets can be built and uploaded locally via
-      # scripts/upload-darwin-release.sh.
+      # Linux builds are required and block publishing a release on failure.
       BUILDS: ${{ matrix.builds }}
       RUNTIME_VERSION: ${{ needs.prepare.outputs.version }}
       SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
@@ -146,26 +142,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: darwin-arm64
-            runner: macos-latest
-            builds: aarch64-apple-darwin=gbx-runtime-darwin-arm64
-            allow_failure: true
-            timeout_minutes: 90
-          - name: darwin-amd64
-            runner: macos-latest
-            builds: x86_64-apple-darwin=gbx-runtime-darwin-amd64
-            allow_failure: true
-            timeout_minutes: 90
           - name: linux-amd64
             runner: ubuntu-latest
             builds: x86_64-unknown-linux-gnu=gbx-runtime-linux-amd64
-            allow_failure: false
-            timeout_minutes: 120
           - name: linux-arm64
             runner: ubuntu-24.04-arm
             builds: aarch64-unknown-linux-gnu=gbx-runtime-linux-arm64
-            allow_failure: false
-            timeout_minutes: 120
     steps:
       - uses: actions/checkout@v5
 
@@ -202,20 +184,161 @@ jobs:
       - name: Install build dependencies
         if: steps.check.outputs.missing != ''
         run: |
-          if [[ "$RUNNER_OS" == "Linux" ]]; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends \
-              protobuf-compiler \
-              pkg-config \
-              libssl-dev \
-              libasound2-dev \
-              libwayland-dev \
-              libxkbcommon-dev \
-              cmake \
-              clang
-          else
-            HOMEBREW_NO_INSTALL_CLEANUP=1 brew install protobuf
-          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            protobuf-compiler \
+            pkg-config \
+            libssl-dev \
+            libasound2-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            cmake \
+            clang
+
+      - name: Cache Cargo dependencies
+        if: steps.check.outputs.missing != ''
+        uses: actions/cache@v6
+        with:
+          # Only cache downloaded crates; release target/ is several GB per
+          # target and would evict other entries from the 10 GB repo quota.
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-deps-${{ matrix.name }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-deps-${{ matrix.name }}-
+
+      - name: Build runtime
+        if: steps.check.outputs.missing != ''
+        env:
+          MISSING: ${{ steps.check.outputs.missing }}
+          CARGO_INCREMENTAL: "0"
+        run: |
+          for build in $MISSING; do
+            TARGET="${build%%=*}" OUTPUT="dist/${build#*=}" bash scripts/build-runtime.sh
+          done
+
+      - name: Verify binaries and smoke test
+        if: steps.check.outputs.missing != ''
+        env:
+          MISSING: ${{ steps.check.outputs.missing }}
+        run: |
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          for build in $MISSING; do
+            target="${build%%=*}"
+            asset="${build#*=}"
+            bin="dist/$asset"
+
+            ls -lh "$bin" "$bin.gz"
+            file_info="$(file "$bin")"
+            echo "$file_info"
+            case "$target" in
+              x86_64-unknown-linux-gnu)
+                grep -Eq 'ELF 64-bit.*x86-64' <<< "$file_info"
+                ;;
+              aarch64-unknown-linux-gnu)
+                grep -Eq 'ELF 64-bit.*aarch64' <<< "$file_info"
+                ;;
+            esac
+
+            gzip -t "$bin.gz"
+
+            # Only a binary for this runner's own architecture can execute here.
+            if [[ "$target" == "$host" ]]; then
+              ver_out="$("$bin" --version)"
+              echo "smoke test ($asset --version): $ver_out"
+              if [[ "$ver_out" != *"$RUNTIME_VERSION ($SHORT_SHA)"* ]]; then
+                echo "Expected version output to contain '$RUNTIME_VERSION ($SHORT_SHA)', got: $ver_out" >&2
+                exit 1
+              fi
+            fi
+          done
+
+      - name: Save built archives
+        if: steps.check.outputs.missing != ''
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            dist/*.gz
+            dist/*.gz.sha256
+            dist/*.version
+          key: ${{ steps.built.outputs.cache-primary-key }}
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: runtime-${{ matrix.name }}
+          path: |
+            dist/*.gz
+            dist/*.gz.sha256
+            dist/*.version
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  build-darwin:
+    name: Build ${{ matrix.name }}
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: true
+    timeout-minutes: 90
+    env:
+      # Space-separated target=asset pairs built on this runner.
+      # macOS targets run in parallel on macos-latest as an optional best-effort
+      # job separate from build-linux so runner-acquisition failures, timeouts,
+      # or build errors on macOS never block publishing Linux releases. Missing
+      # darwin assets can be built and uploaded locally via
+      # scripts/upload-darwin-release.sh.
+      BUILDS: ${{ matrix.builds }}
+      RUNTIME_VERSION: ${{ needs.prepare.outputs.version }}
+      SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: darwin-arm64
+            runner: macos-latest
+            builds: aarch64-apple-darwin=gbx-runtime-darwin-arm64
+          - name: darwin-amd64
+            runner: macos-latest
+            builds: x86_64-apple-darwin=gbx-runtime-darwin-amd64
+    steps:
+      - uses: actions/checkout@v5
+
+      # Reuse finished archives if a release workflow is re-run on the same
+      # commit and version after a transient failure on another platform.
+      - name: Restore built archives
+        id: built
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            dist/*.gz
+            dist/*.gz.sha256
+            dist/*.version
+          key: gbx-runtime-bin-v1-${{ matrix.name }}-${{ needs.prepare.outputs.version }}-${{ github.sha }}-${{ hashFiles('scripts/build-runtime.sh') }}
+
+      - name: Determine missing builds
+        id: check
+        run: |
+          mkdir -p dist
+          missing=()
+          for build in $BUILDS; do
+            asset="${build#*=}"
+            if [[ -s "dist/$asset.gz" && -s "dist/$asset.gz.sha256" && -s "dist/$asset.version" ]] \
+                && gzip -t "dist/$asset.gz" \
+                && [[ "$(tr -d '[:space:]' < "dist/$asset.version")" == "$RUNTIME_VERSION" ]]; then
+              echo "Reusing cached archive for $asset ($RUNTIME_VERSION)"
+            else
+              rm -f "dist/$asset" "dist/$asset.gz" "dist/$asset.gz.sha256" "dist/$asset.version"
+              missing+=("$build")
+            fi
+          done
+          echo "missing=${missing[*]}" >> "$GITHUB_OUTPUT"
+
+      - name: Install build dependencies
+        if: steps.check.outputs.missing != ''
+        run: |
+          HOMEBREW_NO_INSTALL_CLEANUP=1 brew install protobuf
 
       - name: Cache Cargo dependencies
         if: steps.check.outputs.missing != ''
@@ -261,12 +384,6 @@ jobs:
               x86_64-apple-darwin)
                 grep -Eq 'Mach-O.*x86_64' <<< "$file_info"
                 ;;
-              x86_64-unknown-linux-gnu)
-                grep -Eq 'ELF 64-bit.*x86-64' <<< "$file_info"
-                ;;
-              aarch64-unknown-linux-gnu)
-                grep -Eq 'ELF 64-bit.*aarch64' <<< "$file_info"
-                ;;
             esac
 
             gzip -t "$bin.gz"
@@ -306,8 +423,8 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: [prepare, verify, build]
-    if: needs.prepare.outputs.publish == 'true'
+    needs: [prepare, verify, build-linux, build-darwin]
+    if: always() && needs.prepare.outputs.publish == 'true' && needs.prepare.result == 'success' && needs.verify.result == 'success' && needs.build-linux.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
