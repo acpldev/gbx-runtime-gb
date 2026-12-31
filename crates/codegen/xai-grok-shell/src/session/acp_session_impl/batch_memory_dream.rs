@@ -35,7 +35,10 @@ impl SessionActor {
         let started_at = Instant::now();
         self.send_xai_notification(SessionUpdate::MemoryDreamQueued)
             .await;
-        let sampling_client = match self.prepare_chat_completion(false).await {
+        let sampling_client = match self
+            .prepare_chat_completion_with_role(false, crate::gbx_control::InferenceRole::Summary)
+            .await
+        {
             Ok(client) => client,
             Err(error) => {
                 tracing::warn!(target: xai_grok_telemetry::memory_log::TARGET, error = %error, "batch Dream authentication failed");

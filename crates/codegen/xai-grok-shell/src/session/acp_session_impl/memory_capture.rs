@@ -989,7 +989,10 @@ impl SessionActor {
                 MemoryV2FailureClass::Convergence,
                 "capture worker cancelled".to_owned(),
             )),
-            result = session_snapshot.prepare_chat_completion(false) => result
+            result = session_snapshot.prepare_chat_completion_with_role(
+                false,
+                crate::gbx_control::InferenceRole::Summary,
+            ) => result
                 .map_err(|error| CaptureExtractionFailure::retryable(
                     MemoryV2FailureClass::Model,
                     format!("extractor setup failed: {error}"),

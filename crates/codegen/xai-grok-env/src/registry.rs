@@ -5,6 +5,8 @@ pub const GBX_BUILTIN_MCP_URL_ENV: &str = "GBX_BUILTIN_MCP_URL";
 pub const GBX_BUILTIN_MCP_NAME_ENV: &str = "GBX_BUILTIN_MCP_NAME";
 pub const GBX_NO_COMPUTER_USE_ENV: &str = "GBX_NO_COMPUTER_USE";
 pub const DEFAULT_BUILTIN_MCP_NAME: &str = "gbx-computer-use";
+pub const GBX_LANG_ENV: &str = "GBX_LANG";
+pub const GBX_SKILLS_DIRS_ENV: &str = "GBX_SKILLS_DIRS";
 
 pub const FIRST_PARTY_CREDENTIAL_ENV_VARS: &[&str] = &[
     "GBX_GROK_AUTH",
@@ -87,6 +89,42 @@ pub fn computer_use_disabled() -> bool {
     matches!(env_bool(GBX_NO_COMPUTER_USE_ENV), Some(true))
 }
 
+/// True when `GBX_LANG` selects Simplified Chinese (`zh`, `zh-cn`, `zh_cn`, `zh-hans`, `zh_hans`,
+/// case-insensitive). Defaults to `false` (English) when unset or empty.
+pub fn is_zh() -> bool {
+    let Some(raw) = env_string(GBX_LANG_ENV) else {
+        return false;
+    };
+    matches!(
+        raw.to_ascii_lowercase().as_str(),
+        "zh" | "zh-cn" | "zh_cn" | "zh-hans" | "zh_hans"
+    )
+}
+
+/// Extra skill directories configured via `GBX_SKILLS_DIRS` (platform path-list separated,
+/// e.g. `:` on Unix / `;` on Windows), with blank entries trimmed and omitted.
+pub fn skills_dirs() -> Vec<std::path::PathBuf> {
+    let Some(raw) = var_os(GBX_SKILLS_DIRS_ENV) else {
+        return Vec::new();
+    };
+    std::env::split_paths(&raw)
+        .filter_map(|p| {
+            if let Some(s) = p.to_str() {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(std::path::PathBuf::from(trimmed))
+                }
+            } else if p.as_os_str().is_empty() {
+                None
+            } else {
+                Some(p)
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,5 +195,41 @@ mod tests {
             let _guard = EnvVarGuard::set(GBX_NO_COMPUTER_USE_ENV, falsy);
             assert!(!computer_use_disabled(), "expected falsy for {falsy:?}");
         }
+    }
+
+    #[test]
+    fn is_zh_parses_chinese_locale_and_defaults_english() {
+        {
+            let _guard = EnvVarGuard::remove(GBX_LANG_ENV);
+            assert!(!is_zh());
+        }
+        for zh in ["zh", "ZH", "zh-cn", "zh_CN", "zh-Hans", "  zh-CN  "] {
+            let _guard = EnvVarGuard::set(GBX_LANG_ENV, zh);
+            assert!(is_zh(), "expected is_zh() == true for {zh:?}");
+        }
+        for non_zh in ["", "  ", "en", "en-US", "ja", "fr"] {
+            let _guard = EnvVarGuard::set(GBX_LANG_ENV, non_zh);
+            assert!(!is_zh(), "expected is_zh() == false for {non_zh:?}");
+        }
+    }
+
+    #[test]
+    fn skills_dirs_splits_path_list_and_skips_blank_entries() {
+        {
+            let _guard = EnvVarGuard::remove(GBX_SKILLS_DIRS_ENV);
+            assert!(skills_dirs().is_empty());
+        }
+        let joined = std::env::join_paths(["/a/skills", "  ", "/b/skills", " /c/skills "])
+            .expect("join_paths");
+        let joined_str = joined.to_string_lossy().into_owned();
+        let _guard = EnvVarGuard::set(GBX_SKILLS_DIRS_ENV, &joined_str);
+        assert_eq!(
+            skills_dirs(),
+            vec![
+                std::path::PathBuf::from("/a/skills"),
+                std::path::PathBuf::from("/b/skills"),
+                std::path::PathBuf::from("/c/skills"),
+            ]
+        );
     }
 }

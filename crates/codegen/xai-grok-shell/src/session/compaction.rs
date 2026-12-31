@@ -137,7 +137,10 @@ impl SessionActor {
     /// A long-lived borrow would race with turn/compact/cancel and panic on double-borrow.
     async fn two_pass_sample(&self, history: Vec<ConversationItem>) -> Option<CompactOutput> {
         let sampling_config = self.reconstruct_full_config().await;
-        let client = match self.prepare_chat_completion(false).await {
+        let client = match self
+            .prepare_chat_completion_with_role(false, crate::gbx_control::InferenceRole::Compact)
+            .await
+        {
             Ok(c) => c,
             Err(e) => {
                 tracing::warn!(error = %e, "two_pass: failed to prepare sampling client");
@@ -1067,7 +1070,9 @@ impl SessionActor {
             )));
         }
         let sampling_config = self.reconstruct_full_config().await;
-        let sampling_client = self.prepare_chat_completion(false).await?;
+        let sampling_client = self
+            .prepare_chat_completion_with_role(false, crate::gbx_control::InferenceRole::Compact)
+            .await?;
         let backend_search_active = self.backend_search_active();
         let effective_tool_defs: Vec<xai_grok_sampling_types::ToolDefinition> = self
             .prepare_tool_definitions()

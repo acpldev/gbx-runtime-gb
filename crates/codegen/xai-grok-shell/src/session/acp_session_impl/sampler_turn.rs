@@ -711,6 +711,11 @@ impl SessionActor {
             creds.alpha_test_key.as_deref(),
             &cfg.base_url,
         );
+        crate::gbx_control::apply_inference_role_header(
+            &mut extra_headers,
+            &cfg.base_url,
+            crate::gbx_control::InferenceRole::Main,
+        );
         let compaction_at_tokens = self.compaction_at_tokens.get();
         let compactions_remaining = self.compactions_remaining.get();
         if compactions_remaining.is_some() || compaction_at_tokens.is_some() {
@@ -863,7 +868,11 @@ impl SessionActor {
                         }
                         None => {
                             session.refresh_token_if_expired().await;
-                            let config = session.reconstruct_full_config().await;
+                            let mut config = session.reconstruct_full_config().await;
+                            crate::gbx_control::tag_sampler_role(
+                                &mut config,
+                                crate::gbx_control::InferenceRole::Classifier,
+                            );
                             let context_window = config.context_window;
                             let model = config.model.clone();
                             let client = xai_grok_sampler::SamplingClient::new(config).map_err(|e| {
@@ -995,6 +1004,10 @@ impl SessionActor {
             self.client_identifier.clone(),
             active_session_config.max_retries,
         );
+        crate::gbx_control::tag_sampler_role(
+            &mut cfg,
+            crate::gbx_control::InferenceRole::Classifier,
+        );
         let model = cfg.model.clone();
         let context_window = cfg.context_window;
         let client = xai_grok_sampler::SamplingClient::new(cfg)
@@ -1014,11 +1027,21 @@ impl SessionActor {
         &self,
         force_http1: bool,
     ) -> Result<xai_grok_sampler::SamplingClient, acp::Error> {
+        self.prepare_chat_completion_with_role(force_http1, crate::gbx_control::InferenceRole::Main)
+            .await
+    }
+
+    pub(super) async fn prepare_chat_completion_with_role(
+        &self,
+        force_http1: bool,
+        role: crate::gbx_control::InferenceRole,
+    ) -> Result<xai_grok_sampler::SamplingClient, acp::Error> {
         // Check if the JWT token is expired/near-expiration and refresh from config if needed
         self.refresh_token_if_expired().await;
 
         let mut full_config = self.reconstruct_full_config().await;
         full_config.force_http1 = force_http1;
+        crate::gbx_control::tag_sampler_role(&mut full_config, role);
         let sampling_client =
             xai_grok_sampler::SamplingClient::new(full_config).map_err(|e| self.to_acp_error(e))?;
 

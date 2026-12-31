@@ -628,11 +628,57 @@ pub(crate) fn parse_remote_model_value(
         .unwrap_or_default();
     let scalar = match get_u64(obj, "contextWindow")
         .or_else(|| get_u64(obj, "context_window"))
+        .or_else(|| get_u64(obj, "contextLength"))
+        .or_else(|| get_u64(obj, "context_length"))
+        .or_else(|| get_u64(obj, "max_context_tokens"))
+        .or_else(|| get_u64(obj, "maxContextTokens"))
         .or_else(|| meta.and_then(|m| get_u64(m, "contextWindow")))
+        .or_else(|| meta.and_then(|m| get_u64(m, "context_window")))
         .or_else(|| meta.and_then(|m| get_u64(m, "totalContextTokens")))
     {
         Some(window) => Some(std::num::NonZeroU64::new(window)?),
         None => None,
+    };
+    let compact_threshold_pct = get_f64(obj, "compact_threshold_pct")
+        .or_else(|| get_f64(obj, "compactThresholdPct"))
+        .or_else(|| {
+            meta.and_then(|m| {
+                get_f64(m, "compact_threshold_pct").or_else(|| get_f64(m, "compactThresholdPct"))
+            })
+        })
+        .filter(|v| v.is_finite() && *v > 0.0 && *v <= 1.0);
+    let input_modalities = {
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let raw_arr = obj
+            .get("input_modalities")
+            .or_else(|| obj.get("inputModalities"))
+            .or_else(|| {
+                meta.and_then(|m| {
+                    m.get("input_modalities")
+                        .or_else(|| m.get("inputModalities"))
+                })
+            })
+            .or_else(|| {
+                obj.get("capabilities")
+                    .and_then(|v| v.as_object())
+                    .and_then(|c| {
+                        c.get("input_modalities")
+                            .or_else(|| c.get("inputModalities"))
+                    })
+            })
+            .and_then(|v| v.as_array());
+        if let Some(arr) = raw_arr {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    let norm = s.trim().to_ascii_lowercase();
+                    if !norm.is_empty() && seen.insert(norm.clone()) {
+                        out.push(norm);
+                    }
+                }
+            }
+        }
+        out
     };
     let (context_window, context_windows) =
         crate::agent::config::context_window_choices(scalar, &listed).or_else(|| {
@@ -718,6 +764,8 @@ pub(crate) fn parse_remote_model_value(
         api_backend,
         context_window,
         context_windows,
+        compact_threshold_pct,
+        input_modalities,
         max_request_bytes: get_u64(obj, "maxRequestBytes")
             .or_else(|| get_u64(obj, "max_request_bytes"))
             .and_then(std::num::NonZeroU64::new),

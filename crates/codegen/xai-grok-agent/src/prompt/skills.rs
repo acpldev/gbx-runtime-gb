@@ -131,6 +131,28 @@ pub async fn list_skills_with_plugins(
     merged
 }
 
+/// Resolve user skill root directories from `GBX_SKILLS_DIRS`, or under `Distribution::GBX`
+/// when unset, default to `[~/.gbx/skills, ~/.agents/skills, ~/.grok/skills]`.
+pub fn gbx_skills_dirs() -> Vec<PathBuf> {
+    let from_env = xai_grok_env::skills_dirs();
+    if !from_env.is_empty() {
+        return from_env
+            .into_iter()
+            .map(|p| expand_tilde(&p.to_string_lossy()))
+            .collect();
+    }
+    if xai_grok_config::Distribution::current() == xai_grok_config::Distribution::GBX
+        && let Some(home) = xai_dirs::home_dir()
+    {
+        return vec![
+            home.join(".gbx").join("skills"),
+            home.join(".agents").join("skills"),
+            home.join(".grok").join("skills"),
+        ];
+    }
+    Vec::new()
+}
+
 /// Canonical source of all config directories that may contain skills.
 ///
 /// Both skill discovery and the file watcher call this function so they agree on which directories matter.
@@ -147,12 +169,26 @@ pub fn collect_skill_config_dirs(
             workspace_user_dir.map(Path::to_path_buf),
         )
     });
-    collect_skill_config_dirs_from_sources(
+    let mut dirs = collect_skill_config_dirs_from_sources(
         project_sources.as_ref(),
         global_dir,
         config_paths,
         compat,
-    )
+    );
+    let mut seen: HashSet<PathBuf> = dirs
+        .iter()
+        .map(|d| dunce::canonicalize(d).unwrap_or_else(|_| d.clone()))
+        .collect();
+    for dir in gbx_skills_dirs() {
+        if !dir.is_dir() {
+            continue;
+        }
+        let canonical = dunce::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+        if seen.insert(canonical) {
+            dirs.push(dir);
+        }
+    }
+    dirs
 }
 
 fn collect_skill_config_dirs_from_sources(
@@ -284,36 +320,101 @@ async fn list_skills_with_options(
     let config_dirs =
         collect_skill_config_dirs_from_sources(project_sources.as_ref(), global_dir, &[], compat);
 
-    let mut skill_files: Vec<(PathBuf, SkillScope)> = Vec::new();
+    let mut project_dirs = Vec::new();
+    let mut user_config_dirs = Vec::new();
+    for config_dir in config_dirs {
+        let scope = scope_for_config_dir(&config_dir, cwd.as_deref(), git_root);
+        if matches!(scope, SkillScope::Local | SkillScope::Repo) {
+            project_dirs.push((config_dir, scope));
+        } else {
+            user_config_dirs.push((config_dir, scope));
+        }
+    }
+
     let mut seen_canonical_paths = HashSet::new();
 
-    for config_dir in &config_dirs {
-        let scope = scope_for_config_dir(config_dir, cwd.as_deref(), git_root);
-
+    // 1. Project skills (Local / Repo) take highest priority.
+    let mut project_skill_files: Vec<(PathBuf, SkillScope)> = Vec::new();
+    for (config_dir, scope) in &project_dirs {
         // Skills before commands: skills win name collisions.
         collect_discovered_paths(
             find_skill_paths(config_dir),
-            scope,
+            *scope,
             &mut seen_canonical_paths,
-            &mut skill_files,
+            &mut project_skill_files,
         );
         collect_discovered_paths(
             find_command_paths(config_dir),
-            scope,
+            *scope,
             &mut seen_canonical_paths,
-            &mut skill_files,
+            &mut project_skill_files,
         );
     }
+    let mut skills = parse_skill_files(project_skill_files);
 
+    // 2. Multi-directory GBX_SKILLS_DIRS (or GBX default dirs) in strict priority order:
+    // earlier directories shadow later directories by normalized skill name so no duplicates survive.
+    let mut gbx_claimed_names: HashSet<String> = HashSet::new();
+    for dir in gbx_skills_dirs() {
+        if !dir.is_dir() {
+            continue;
+        }
+        let mut dir_files: Vec<(PathBuf, SkillScope)> = Vec::new();
+        collect_discovered_paths(
+            find_skill_md_paths(&dir),
+            SkillScope::User,
+            &mut seen_canonical_paths,
+            &mut dir_files,
+        );
+        if dir_files.is_empty() {
+            continue;
+        }
+        let parsed = parse_skill_files(dir_files);
+        let mut claimed_in_this_dir: HashSet<String> = HashSet::new();
+        for skill in parsed {
+            if gbx_claimed_names.contains(&skill.name) {
+                continue;
+            }
+            claimed_in_this_dir.insert(skill.name.clone());
+            skills.push(skill);
+        }
+        gbx_claimed_names.extend(claimed_in_this_dir);
+    }
+
+    // 3. Remaining global user config dirs (`grok_home`, `~/.agents`, `~/.claude`, `~/.cursor`).
+    let mut user_skill_files: Vec<(PathBuf, SkillScope)> = Vec::new();
+    for (config_dir, scope) in &user_config_dirs {
+        collect_discovered_paths(
+            find_skill_paths(config_dir),
+            *scope,
+            &mut seen_canonical_paths,
+            &mut user_skill_files,
+        );
+        collect_discovered_paths(
+            find_command_paths(config_dir),
+            *scope,
+            &mut seen_canonical_paths,
+            &mut user_skill_files,
+        );
+    }
+    for skill in parse_skill_files(user_skill_files) {
+        if gbx_claimed_names.contains(&skill.name) {
+            continue;
+        }
+        skills.push(skill);
+    }
+
+    // 4. Bundled skills (lowest priority).
+    let mut bundled_files: Vec<(PathBuf, SkillScope)> = Vec::new();
     let bundled_dir = global_dir.join("bundled");
     collect_discovered_paths(
         find_skill_paths(&bundled_dir),
         SkillScope::Bundled,
         &mut seen_canonical_paths,
-        &mut skill_files,
+        &mut bundled_files,
     );
+    skills.extend(parse_skill_files(bundled_files));
 
-    let skills = parse_skill_files(skill_files);
     tracing::Span::current().record("skill_count", skills.len() as i64);
     skills
 }
@@ -2722,5 +2823,103 @@ mod tests {
             .unwrap();
         assert_eq!(rekeyed.display_name.as_deref(), Some("zz-copyfix-japandi"));
         assert!(rekeyed.path.ends_with("zz-copyfix-japandi2/SKILL.md"));
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn gbx_skills_dirs_respects_priority_deduplicates_and_skips_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo_root = tmp.path().join("repo");
+        let dir1 = tmp.path().join("gbx-dir1");
+        let dir2 = tmp.path().join("gbx-dir2");
+        let missing = tmp.path().join("does-not-exist");
+        fs::create_dir_all(&repo_root).unwrap();
+        init_git_repo(&repo_root);
+        fs::create_dir_all(&dir1).unwrap();
+        fs::create_dir_all(&dir2).unwrap();
+
+        // Project skill overrides dir1 and dir2 for the same name.
+        write_skill_md(
+            &repo_root
+                .join(".grok")
+                .join("skills")
+                .join("zz-gbx-shared-proj"),
+            "zz-gbx-shared-proj",
+        );
+        write_skill_md(&dir1.join("zz-gbx-shared-proj"), "zz-gbx-shared-proj");
+        write_skill_md(&dir2.join("zz-gbx-shared-proj"), "zz-gbx-shared-proj");
+
+        // dir1 shadows dir2 even when subdirectory basenames differ (zero duplicates).
+        write_skill_md(&dir1.join("alias-one"), "zz-gbx-dir-priority");
+        write_skill_md(&dir2.join("alias-two"), "zz-gbx-dir-priority");
+
+        // dir2-only skill is still discovered.
+        write_skill_md(&dir2.join("zz-gbx-only-dir2"), "zz-gbx-only-dir2");
+
+        let joined = std::env::join_paths([&missing, &dir1, &dir2]).expect("join_paths");
+        let joined_str = joined.to_string_lossy().into_owned();
+        let _guard = xai_grok_env::EnvVarGuard::set(xai_grok_env::GBX_SKILLS_DIRS_ENV, &joined_str);
+
+        let skills = list_skills(
+            Some(repo_root.to_str().unwrap()),
+            &SkillsConfig::default(),
+            CompatConfig::default(),
+            /*project_trusted*/ true,
+        )
+        .await;
+
+        let shared_proj: Vec<_> = skills
+            .iter()
+            .filter(|s| s.name == "zz-gbx-shared-proj")
+            .collect();
+        assert_eq!(shared_proj.len(), 1);
+        assert!(
+            shared_proj[0].path.contains("repo"),
+            "project skill must win over GBX_SKILLS_DIRS: {:?}",
+            shared_proj[0].path
+        );
+
+        let dir_prio: Vec<_> = skills
+            .iter()
+            .filter(|s| {
+                s.name == "zz-gbx-dir-priority"
+                    || s.display_name.as_deref() == Some("zz-gbx-dir-priority")
+            })
+            .collect();
+        assert_eq!(
+            dir_prio.len(),
+            1,
+            "duplicate skill across GBX_SKILLS_DIRS must be shadowed cleanly: {dir_prio:?}"
+        );
+        assert!(
+            dir_prio[0].path.contains("gbx-dir1"),
+            "earlier GBX_SKILLS_DIRS entry must win: {:?}",
+            dir_prio[0].path
+        );
+
+        assert!(
+            skills.iter().any(|s| s.name == "zz-gbx-only-dir2"),
+            "missing dir must be skipped and later dirs still scanned"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn gbx_skills_dirs_defaults_to_gbx_agents_grok_when_unset() {
+        let _guard = xai_grok_env::EnvVarGuard::remove(xai_grok_env::GBX_SKILLS_DIRS_ENV);
+        let dirs = gbx_skills_dirs();
+        if xai_grok_config::Distribution::current() == xai_grok_config::Distribution::GBX {
+            let home = xai_dirs::home_dir().expect("home dir available");
+            assert_eq!(
+                dirs,
+                vec![
+                    home.join(".gbx").join("skills"),
+                    home.join(".agents").join("skills"),
+                    home.join(".grok").join("skills"),
+                ]
+            );
+        } else {
+            assert!(dirs.is_empty());
+        }
     }
 }

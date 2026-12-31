@@ -2235,3 +2235,15 @@ fn goal_tracker_account_elapsed_flushes_delta() {
     let after = tracker.snapshot().unwrap().elapsed_ms;
     assert!(after > 0, "elapsed should be > 0 after account_elapsed");
 }
+
+#[test]
+fn pager_command_keys_reserves_gbx_helper_model_and_log() {
+    assert!(PAGER_COMMAND_KEYS.contains(&"helper-model"));
+    assert!(PAGER_COMMAND_KEYS.contains(&"log"));
+    let unique: std::collections::HashSet<&str> = PAGER_COMMAND_KEYS.iter().copied().collect();
+    assert_eq!(
+        unique.len(),
+        PAGER_COMMAND_KEYS.len(),
+        "PAGER_COMMAND_KEYS must not contain duplicates"
+    );
+}

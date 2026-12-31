@@ -1056,3 +1056,59 @@ fn parse_remote_model_value_attaches_rate_multiplier_only_when_present() {
         assert_eq!(parsed.description.as_deref(), expected, "input={value}");
     }
 }
+
+#[test]
+fn parse_remote_model_value_propagates_context_window_threshold_and_modalities_to_acp_meta() {
+    let raw = serde_json::json!({
+        "id": "claude-opus-4-6[1m]",
+        "name": "Claude Opus 4.6 (1M)",
+        "context_window": 1_000_000,
+        "compact_threshold_pct": 0.85,
+        "input_modalities": ["Text", "image", "text", " "]
+    });
+    let entry_cfg = parse_remote_model_value(&raw, "http://127.0.0.1:43210/v1").unwrap();
+    assert_eq!(entry_cfg.context_window.get(), 1_000_000);
+    assert_eq!(entry_cfg.compact_threshold_pct, Some(0.85));
+    assert_eq!(entry_cfg.input_modalities, vec!["text", "image"]);
+
+    let mut models = indexmap::IndexMap::new();
+    models.insert(
+        "claude-opus-4-6[1m]".to_string(),
+        crate::agent::config::ModelEntry::from_config_entry(&entry_cfg),
+    );
+    let acp_models = crate::agent::config::to_acp_model_info(&models);
+    let info = acp_models
+        .get(&agent_client_protocol::ModelId::new("claude-opus-4-6[1m]"))
+        .expect("model info present");
+    let meta = info.meta.as_ref().expect("meta present");
+    assert_eq!(
+        meta.get("context_window").and_then(|v| v.as_u64()),
+        Some(1_000_000)
+    );
+    assert_eq!(
+        meta.get("totalContextTokens").and_then(|v| v.as_u64()),
+        Some(1_000_000)
+    );
+    assert_eq!(
+        meta.get("compact_threshold_pct").and_then(|v| v.as_f64()),
+        Some(0.85)
+    );
+    assert_eq!(
+        meta.get("input_modalities"),
+        Some(&serde_json::json!(["text", "image"]))
+    );
+
+    // Also accepts `contextLength` and `max_context_tokens` aliases.
+    let via_context_length = parse_remote_model_value(
+        &serde_json::json!({"id": "m1", "contextLength": 500_000}),
+        "http://127.0.0.1:1/v1",
+    )
+    .unwrap();
+    assert_eq!(via_context_length.context_window.get(), 500_000);
+    let via_max_tokens = parse_remote_model_value(
+        &serde_json::json!({"id": "m2", "max_context_tokens": 128_000}),
+        "http://127.0.0.1:1/v1",
+    )
+    .unwrap();
+    assert_eq!(via_max_tokens.context_window.get(), 128_000);
+}

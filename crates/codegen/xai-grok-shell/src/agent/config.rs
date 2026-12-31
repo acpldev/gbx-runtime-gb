@@ -3228,6 +3228,8 @@ fn default_models(endpoints: &EndpointsConfig) -> IndexMap<String, ModelEntryCon
                 notice: m.notice.and_then(ModelNotice::normalized),
                 context_window,
                 context_windows,
+                compact_threshold_pct: None,
+                input_modalities: Vec::new(),
                 max_request_bytes: None,
                 auto_compact_threshold_percent: m.auto_compact_threshold_percent,
                 system_prompt_label: m.system_prompt_label,
@@ -3331,6 +3333,12 @@ pub struct ModelEntryConfig {
     pub context_window: NonZeroU64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub context_windows: Vec<NonZeroU64>,
+    /// Compact threshold fraction in `(0.0, 1.0]` (e.g. `0.85`), advertised by GBX proxies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_threshold_pct: Option<f64>,
+    /// Supported input modalities (e.g. `["text", "image"]`), advertised by GBX proxies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input_modalities: Vec<String>,
     /// Provider request-body cap in bytes; unset resolves to the `api_backend` default (30 MB for `messages`, else 50 MiB).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_request_bytes: Option<NonZeroU64>,
@@ -3425,6 +3433,8 @@ impl Default for ModelEntryConfig {
             extra_headers: IndexMap::new(),
             context_window: NonZeroU64::MIN,
             context_windows: Vec::new(),
+            compact_threshold_pct: None,
+            input_modalities: Vec::new(),
             max_request_bytes: None,
             auto_compact_threshold_percent: None,
             system_prompt_label: None,
@@ -3697,6 +3707,12 @@ pub struct ModelInfo {
     pub context_window: NonZeroU64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub context_windows: Vec<NonZeroU64>,
+    /// Compact threshold fraction in `(0.0, 1.0]` (e.g. `0.85`), advertised by GBX proxies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_threshold_pct: Option<f64>,
+    /// Supported input modalities (e.g. `["text", "image"]`), advertised by GBX proxies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input_modalities: Vec<String>,
     /// Explicit request-body cap only; `sampling_config_for_model` applies the `api_backend` default so the catalog never persists it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_request_bytes: Option<NonZeroU64>,
@@ -3786,6 +3802,8 @@ impl ModelInfo {
             env_http_headers: IndexMap::new(),
             context_window: NonZeroU64::new(200_000).unwrap(),
             context_windows: Vec::new(),
+            compact_threshold_pct: None,
+            input_modalities: Vec::new(),
             max_request_bytes: None,
             auto_compact_threshold_percent: None,
             system_prompt_label: None,
@@ -3831,6 +3849,8 @@ impl ModelInfo {
             env_http_headers: IndexMap::new(),
             context_window: entry.context_window,
             context_windows: entry.context_windows.clone(),
+            compact_threshold_pct: entry.compact_threshold_pct,
+            input_modalities: entry.input_modalities.clone(),
             max_request_bytes: entry.max_request_bytes,
             auto_compact_threshold_percent: entry.auto_compact_threshold_percent,
             system_prompt_label: entry.system_prompt_label.clone(),
@@ -4544,6 +4564,8 @@ pub(crate) fn resolve_aux_model_sampling_config(
                 env_http_headers: IndexMap::new(),
                 context_window: NonZeroU64::new(200_000).unwrap(),
                 context_windows: Vec::new(),
+                compact_threshold_pct: None,
+                input_modalities: Vec::new(),
                 max_request_bytes: None,
                 auto_compact_threshold_percent: None,
                 system_prompt_label: None,
@@ -4778,6 +4800,8 @@ fn resolve_hidden_default_web_search_sampling_config(
             env_http_headers: IndexMap::new(),
             context_window: NonZeroU64::new(200_000).unwrap(),
             context_windows: Vec::new(),
+            compact_threshold_pct: None,
+            input_modalities: Vec::new(),
             max_request_bytes: None,
             auto_compact_threshold_percent: None,
             system_prompt_label: None,
@@ -4893,6 +4917,34 @@ fn acp_model_meta(info: &ModelInfo) -> serde_json::Map<String, serde_json::Value
         "totalContextTokens".to_string(),
         serde_json::Value::Number(total_context_tokens.into()),
     );
+    map.insert(
+        "context_window".to_string(),
+        serde_json::Value::Number(total_context_tokens.into()),
+    );
+    let compact_threshold_pct = info.compact_threshold_pct.or_else(|| {
+        info.auto_compact_threshold_percent
+            .map(|p| f64::from(p) / 100.0)
+    });
+    if let Some(pct) = compact_threshold_pct
+        && let Some(num) = serde_json::Number::from_f64(pct)
+    {
+        map.insert(
+            "compact_threshold_pct".to_string(),
+            serde_json::Value::Number(num),
+        );
+    }
+    if !info.input_modalities.is_empty() {
+        map.insert(
+            "input_modalities".to_string(),
+            serde_json::Value::Array(
+                info.input_modalities
+                    .iter()
+                    .cloned()
+                    .map(serde_json::Value::String)
+                    .collect(),
+            ),
+        );
+    }
     map.insert(
         "agentType".to_string(),
         serde_json::Value::String(info.agent_type.clone()),

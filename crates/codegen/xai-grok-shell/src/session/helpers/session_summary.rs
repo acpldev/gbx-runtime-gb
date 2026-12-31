@@ -67,7 +67,7 @@ fn direct_session_title_sampling_config(
     direct: DirectSessionTitleRoute,
     client_version: Option<String>,
 ) -> SamplerConfig {
-    SamplerConfig {
+    let mut cfg = SamplerConfig {
         api_key: Some(direct.api_key),
         base_url: direct.base_url,
         model: direct.model,
@@ -75,7 +75,9 @@ fn direct_session_title_sampling_config(
         context_window: 200_000,
         client_version,
         ..SamplerConfig::default()
-    }
+    };
+    crate::gbx_control::tag_sampler_role(&mut cfg, crate::gbx_control::InferenceRole::Summary);
+    cfg
 }
 
 /// Durable title-refresh checkpoint watermark under `{session_dir}/`: the number of [`TITLE_REFRESH_TURNS`] checkpoints already consumed.

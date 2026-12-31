@@ -473,6 +473,7 @@ pub const PAGER_COMMAND_KEYS: &[&str] = &[
     "gboom",
     "guides",
     "help",
+    "helper-model",
     "history",
     "home",
     "hooks",

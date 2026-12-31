@@ -27,6 +27,7 @@ pub type SpanRedactor = Arc<dyn Fn(&mut [opentelemetry_sdk::trace::SpanData]) + 
 
 const ENV_OTEL_FILTER: &str = "GBX_GROK_OTEL_FILTER";
 const DEFAULT_OTEL_FILTER: &str = "info";
+pub const TRACER_NAME: &str = "gbx-runtime";
 
 pub fn build_otel_layer<S>(
     client: OtelClientInfo,
@@ -40,7 +41,7 @@ where
 {
     let provider = TRACER_PROVIDER
         .get_or_init(|| build_tracer_provider(client, config, mode, session_metrics_gate, redact));
-    let tracer = provider.tracer("grok-cli");
+    let tracer = provider.tracer(TRACER_NAME);
 
     global::set_tracer_provider(provider.clone());
 
@@ -370,4 +371,14 @@ pub fn shutdown_provider() {
         "[otel] provider shutdown took {}ms",
         started.elapsed().as_millis()
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tracer_name_uses_gbx_runtime() {
+        assert_eq!(TRACER_NAME, "gbx-runtime");
+    }
 }

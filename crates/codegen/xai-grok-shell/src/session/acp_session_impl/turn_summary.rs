@@ -95,6 +95,10 @@ impl SessionActor {
                 crate::sampling::EffortTarget::SummaryClient,
             );
         }
+        crate::gbx_control::tag_sampler_role(
+            &mut config,
+            crate::gbx_control::InferenceRole::Summary,
+        );
         let model = config.model.clone();
         let reasoning_effort = config.reasoning_effort;
         let client = match xai_grok_sampler::SamplingClient::new(config) {

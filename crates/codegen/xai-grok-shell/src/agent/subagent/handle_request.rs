@@ -1118,6 +1118,10 @@ pub(crate) async fn run_shell_child(
             completion_data,
         );
     }
+    crate::gbx_control::tag_sampler_role(
+        &mut effective_sampling_config,
+        crate::gbx_control::InferenceRole::Subagent,
+    );
     let sampling_client = match crate::sampling::Client::new(effective_sampling_config.clone()) {
         Ok(c) => c,
         Err(e) => {

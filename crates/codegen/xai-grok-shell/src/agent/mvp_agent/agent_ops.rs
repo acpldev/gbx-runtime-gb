@@ -106,7 +106,7 @@ impl MvpAgent {
                 cfg.client_version.clone(),
             )
         };
-        let config = match crate::agent::config::resolve_aux_model_sampling_config(
+        let mut config = match crate::agent::config::resolve_aux_model_sampling_config(
             &slug,
             &models,
             &endpoints,
@@ -130,6 +130,10 @@ impl MvpAgent {
                 fallback
             }
         };
+        crate::gbx_control::tag_sampler_role(
+            &mut config,
+            crate::gbx_control::InferenceRole::Summary,
+        );
         let model = config.model.clone();
         let client = OaiCompatClient::new(config).map_err(map_sampling_err_to_acp)?;
         Ok((client, model))

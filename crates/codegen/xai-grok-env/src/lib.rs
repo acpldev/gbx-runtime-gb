@@ -9,8 +9,9 @@
 mod registry;
 pub use registry::{
     DEFAULT_BUILTIN_MCP_NAME, FIRST_PARTY_CREDENTIAL_ENV_VARS, GBX_BUILTIN_MCP_NAME_ENV,
-    GBX_BUILTIN_MCP_URL_ENV, GBX_NO_COMPUTER_USE_ENV, builtin_mcp_name, builtin_mcp_url,
-    computer_use_disabled, env_bool, env_string, gbx_env_name, var, var_os,
+    GBX_BUILTIN_MCP_URL_ENV, GBX_LANG_ENV, GBX_NO_COMPUTER_USE_ENV, GBX_SKILLS_DIRS_ENV,
+    builtin_mcp_name, builtin_mcp_url, computer_use_disabled, env_bool, env_string, gbx_env_name,
+    is_zh, skills_dirs, var, var_os,
 };
 /// The endpoint set for one backend environment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

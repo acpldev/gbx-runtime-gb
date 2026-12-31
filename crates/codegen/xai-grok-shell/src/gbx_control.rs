@@ -4,20 +4,95 @@
 //! - `GET  /gbx/v1/usage[?refresh=1]`
 //! - `GET  /gbx/v1/providers`
 //! - `POST /gbx/v1/provider/switch`
+//! - `GET  /gbx/v1/helper-model`
+//! - `POST /gbx/v1/helper-model`
+//! - `GET  /gbx/v1/status`
+//! - `GET  /gbx/v1/log`
+//! - `POST /gbx/v1/log`
 //!
 //! All requests carry `Authorization: Bearer <GBX_XAI_API_KEY>` (per-session
 //! ephemeral loopback key — never a real upstream credential).
 
+use std::collections::BTreeMap;
 use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+pub use xai_grok_env::{GBX_LANG_ENV, GBX_SKILLS_DIRS_ENV, is_zh, skills_dirs};
 
 pub const CONTROL_BASE_URL_ENV: &str = "GBX_CONTROL_BASE_URL";
 pub const CONTROL_API_KEY_ENV: &str = "GBX_XAI_API_KEY";
+pub const ROLE_HEADER: &str = "x-gbx-role";
 
 const CONTROL_GET_TIMEOUT: Duration = Duration::from_secs(6);
+const CONTROL_STATUS_TIMEOUT: Duration = Duration::from_secs(2);
 const CONTROL_SWITCH_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Inference request role attached via `x-gbx-role` so `gbx`'s `ControlGateway`
+/// can route auxiliary tasks to configured helper models without affecting primary turns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InferenceRole {
+    Main,
+    Subagent,
+    Compact,
+    Summary,
+    Classifier,
+}
+
+impl InferenceRole {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Subagent => "subagent",
+            Self::Compact => "compact",
+            Self::Summary => "summary",
+            Self::Classifier => "classifier",
+        }
+    }
+}
+
+fn is_loopback_base_url(raw: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    bare.parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// True when `x-gbx-role` should be attached to an inference request targeting `base_url`:
+/// either `GBX_CONTROL_BASE_URL` is configured, or `base_url` targets a loopback proxy.
+pub fn should_attach_role_header(base_url: &str) -> bool {
+    is_configured() || is_loopback_base_url(base_url)
+}
+
+/// Stamp `x-gbx-role: <role>` onto `extra_headers` when `gbx` control or loopback proxy is active,
+/// replacing any prior `x-gbx-role` value case-insensitively.
+pub fn apply_inference_role_header(
+    extra_headers: &mut indexmap::IndexMap<String, String>,
+    base_url: &str,
+    role: InferenceRole,
+) {
+    if !should_attach_role_header(base_url) {
+        return;
+    }
+    extra_headers.retain(|k, _| !k.eq_ignore_ascii_case(ROLE_HEADER));
+    extra_headers.insert(ROLE_HEADER.to_string(), role.as_str().to_string());
+}
+
+/// Convenience wrapper stamping `x-gbx-role` directly on a `SamplerConfig`.
+pub fn tag_sampler_role(cfg: &mut xai_grok_sampler::SamplerConfig, role: InferenceRole) {
+    apply_inference_role_header(&mut cfg.extra_headers, &cfg.base_url, role);
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsageProviderInfo {
@@ -121,6 +196,89 @@ pub struct SessionUsage {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProxyStatus {
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub attempt: u32,
+    #[serde(default)]
+    pub max_attempts: u32,
+    #[serde(default)]
+    pub retry_after_sec: u32,
+    #[serde(default)]
+    pub status_code: u16,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub last_cache_hit_pct: Option<f64>,
+    #[serde(default)]
+    pub session_cache_hit_pct: Option<f64>,
+    #[serde(default)]
+    pub last_error_kind: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProxyStatusResponse {
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub status: ProxyStatus,
+    #[serde(default)]
+    pub suggested_providers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelperRoleBinding {
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub model_name: String,
+    #[serde(default)]
+    pub inherited: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelperModelResponse {
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub helper_model: String,
+    #[serde(default)]
+    pub helper_model_name: String,
+    #[serde(default)]
+    pub roles: BTreeMap<String, HelperRoleBinding>,
+    #[serde(default)]
+    pub persisted: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetHelperModelRequest {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub role: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    #[serde(default)]
+    pub clear: bool,
+    #[serde(default)]
+    pub persist: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogStateResponse {
+    #[serde(default)]
+    pub level: String,
+    #[serde(default)]
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetLogLevelRequest {
+    pub level: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct UsageResponse {
     #[serde(default)]
     pub provider: UsageProviderInfo,
@@ -132,6 +290,8 @@ pub struct UsageResponse {
     pub session: SessionUsage,
     #[serde(default)]
     pub proxy_log_path: String,
+    #[serde(default)]
+    pub proxy_status: Option<ProxyStatus>,
     #[serde(default)]
     pub error: String,
 }
@@ -152,6 +312,12 @@ pub struct ModelOption {
     pub rate_multiplier: Option<f64>,
     #[serde(default)]
     pub rate_unit: String,
+    #[serde(default)]
+    pub context_window: Option<u64>,
+    #[serde(default)]
+    pub compact_threshold_pct: Option<f64>,
+    #[serde(default)]
+    pub input_modalities: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -487,6 +653,181 @@ pub async fn switch_provider_at(
     }
     serde_json::from_slice(&bytes)
         .map_err(|e| format!("failed to decode gbx provider switch response: {e}"))
+}
+
+/// Fetch active helper-model bindings (`GET /gbx/v1/helper-model`).
+pub async fn fetch_helper_model() -> Result<HelperModelResponse, String> {
+    let base =
+        control_base_url().ok_or_else(|| "GBX control gateway is not configured".to_string())?;
+    fetch_helper_model_from(&base, control_api_key().as_deref()).await
+}
+
+pub async fn fetch_helper_model_from(
+    base_url: &str,
+    api_key: Option<&str>,
+) -> Result<HelperModelResponse, String> {
+    let url = format!("{}/helper-model", base_url.trim_end_matches('/'));
+    let mut req = crate::http::shared_client()
+        .get(&url)
+        .timeout(CONTROL_GET_TIMEOUT);
+    if let Some(key) = api_key.filter(|k| !k.is_empty()) {
+        req = req.header("Authorization", format!("Bearer {key}"));
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("failed to contact gbx control: {e}"))?;
+    let status = resp.status();
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("failed to read gbx helper-model response: {e}"))?;
+    if !status.is_success() {
+        return Err(decode_http_error(status, &bytes));
+    }
+    serde_json::from_slice(&bytes)
+        .map_err(|e| format!("failed to decode gbx helper-model response: {e}"))
+}
+
+/// Update or clear global/per-role helper-model routing (`POST /gbx/v1/helper-model`).
+pub async fn set_helper_model(req: &SetHelperModelRequest) -> Result<HelperModelResponse, String> {
+    let base =
+        control_base_url().ok_or_else(|| "GBX control gateway is not configured".to_string())?;
+    set_helper_model_at(&base, control_api_key().as_deref(), req).await
+}
+
+pub async fn set_helper_model_at(
+    base_url: &str,
+    api_key: Option<&str>,
+    req: &SetHelperModelRequest,
+) -> Result<HelperModelResponse, String> {
+    let url = format!("{}/helper-model", base_url.trim_end_matches('/'));
+    let mut http_req = crate::http::shared_client()
+        .post(&url)
+        .timeout(CONTROL_GET_TIMEOUT)
+        .json(req);
+    if let Some(key) = api_key.filter(|k| !k.is_empty()) {
+        http_req = http_req.header("Authorization", format!("Bearer {key}"));
+    }
+    let resp = http_req
+        .send()
+        .await
+        .map_err(|e| format!("failed to contact gbx control: {e}"))?;
+    let status = resp.status();
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("failed to read gbx helper-model response: {e}"))?;
+    if !status.is_success() {
+        return Err(decode_http_error(status, &bytes));
+    }
+    serde_json::from_slice(&bytes)
+        .map_err(|e| format!("failed to decode gbx helper-model response: {e}"))
+}
+
+/// Fetch live proxy status (retries, failover, cache hit rate, recovery suggestions)
+/// with a short 2s timeout (`GET /gbx/v1/status`).
+pub async fn fetch_status() -> Result<ProxyStatusResponse, String> {
+    let base =
+        control_base_url().ok_or_else(|| "GBX control gateway is not configured".to_string())?;
+    fetch_status_from(&base, control_api_key().as_deref()).await
+}
+
+pub async fn fetch_status_from(
+    base_url: &str,
+    api_key: Option<&str>,
+) -> Result<ProxyStatusResponse, String> {
+    let url = format!("{}/status", base_url.trim_end_matches('/'));
+    let mut req = crate::http::shared_client()
+        .get(&url)
+        .timeout(CONTROL_STATUS_TIMEOUT);
+    if let Some(key) = api_key.filter(|k| !k.is_empty()) {
+        req = req.header("Authorization", format!("Bearer {key}"));
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("failed to contact gbx control: {e}"))?;
+    let status = resp.status();
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("failed to read gbx status response: {e}"))?;
+    if !status.is_success() {
+        return Err(decode_http_error(status, &bytes));
+    }
+    serde_json::from_slice(&bytes).map_err(|e| format!("failed to decode gbx status response: {e}"))
+}
+
+/// Fetch active session proxy logging level and file path (`GET /gbx/v1/log`).
+pub async fn fetch_log_state() -> Result<LogStateResponse, String> {
+    let base =
+        control_base_url().ok_or_else(|| "GBX control gateway is not configured".to_string())?;
+    fetch_log_state_from(&base, control_api_key().as_deref()).await
+}
+
+pub async fn fetch_log_state_from(
+    base_url: &str,
+    api_key: Option<&str>,
+) -> Result<LogStateResponse, String> {
+    let url = format!("{}/log", base_url.trim_end_matches('/'));
+    let mut req = crate::http::shared_client()
+        .get(&url)
+        .timeout(CONTROL_GET_TIMEOUT);
+    if let Some(key) = api_key.filter(|k| !k.is_empty()) {
+        req = req.header("Authorization", format!("Bearer {key}"));
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("failed to contact gbx control: {e}"))?;
+    let status = resp.status();
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("failed to read gbx log response: {e}"))?;
+    if !status.is_success() {
+        return Err(decode_http_error(status, &bytes));
+    }
+    serde_json::from_slice(&bytes).map_err(|e| format!("failed to decode gbx log response: {e}"))
+}
+
+/// Dynamically update live proxy session log level (`POST /gbx/v1/log`).
+pub async fn set_log_level(level: &str) -> Result<LogStateResponse, String> {
+    let base =
+        control_base_url().ok_or_else(|| "GBX control gateway is not configured".to_string())?;
+    set_log_level_at(&base, control_api_key().as_deref(), level).await
+}
+
+pub async fn set_log_level_at(
+    base_url: &str,
+    api_key: Option<&str>,
+    level: &str,
+) -> Result<LogStateResponse, String> {
+    let url = format!("{}/log", base_url.trim_end_matches('/'));
+    let payload = SetLogLevelRequest {
+        level: level.trim().to_string(),
+    };
+    let mut req = crate::http::shared_client()
+        .post(&url)
+        .timeout(CONTROL_GET_TIMEOUT)
+        .json(&payload);
+    if let Some(key) = api_key.filter(|k| !k.is_empty()) {
+        req = req.header("Authorization", format!("Bearer {key}"));
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("failed to contact gbx control: {e}"))?;
+    let status = resp.status();
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("failed to read gbx log response: {e}"))?;
+    if !status.is_success() {
+        return Err(decode_http_error(status, &bytes));
+    }
+    serde_json::from_slice(&bytes).map_err(|e| format!("failed to decode gbx log response: {e}"))
 }
 
 /// Format a model usage multiplier cleanly (`0× (free)`, `2×`, `0.3×`, `0.29×`).
@@ -933,5 +1274,215 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(raw_only.display_default_model(), Some("gpt-5.4"));
+    }
+
+    #[test]
+    fn inference_role_header_attaches_on_loopback_and_replaces_existing_case_insensitively() {
+        let _guard = xai_grok_env::EnvVarGuard::remove(CONTROL_BASE_URL_ENV);
+        let mut headers = indexmap::IndexMap::new();
+        headers.insert("X-GBX-Role".to_string(), "main".to_string());
+
+        apply_inference_role_header(
+            &mut headers,
+            "http://127.0.0.1:43210/v1",
+            InferenceRole::Compact,
+        );
+        assert_eq!(headers.len(), 1);
+        assert_eq!(
+            headers.get(ROLE_HEADER).map(String::as_str),
+            Some("compact")
+        );
+
+        // Non-loopback without GBX_CONTROL_BASE_URL does not inject the header.
+        let mut external = indexmap::IndexMap::new();
+        apply_inference_role_header(
+            &mut external,
+            "https://api.openai.com/v1",
+            InferenceRole::Summary,
+        );
+        assert!(external.is_empty());
+
+        // With GBX_CONTROL_BASE_URL configured, tags all 5 roles cleanly.
+        drop(_guard);
+        let _guard =
+            xai_grok_env::EnvVarGuard::set(CONTROL_BASE_URL_ENV, "http://127.0.0.1:43210/gbx/v1");
+        for (role, expected) in [
+            (InferenceRole::Main, "main"),
+            (InferenceRole::Subagent, "subagent"),
+            (InferenceRole::Compact, "compact"),
+            (InferenceRole::Summary, "summary"),
+            (InferenceRole::Classifier, "classifier"),
+        ] {
+            let mut cfg = xai_grok_sampler::SamplerConfig {
+                base_url: "https://example.invalid/v1".to_string(),
+                ..Default::default()
+            };
+            tag_sampler_role(&mut cfg, role);
+            assert_eq!(
+                cfg.extra_headers.get(ROLE_HEADER).map(String::as_str),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn model_option_deserializes_context_window_threshold_and_modalities() {
+        let raw = r#"{
+            "id": "claude-opus-4-6[1m]",
+            "name": "Claude Opus 4.6 (1M)",
+            "context_window": 1000000,
+            "compact_threshold_pct": 0.85,
+            "input_modalities": ["text", "image"]
+        }"#;
+        let opt: ModelOption = serde_json::from_str(raw).unwrap();
+        assert_eq!(opt.context_window, Some(1_000_000));
+        assert_eq!(opt.compact_threshold_pct, Some(0.85));
+        assert_eq!(opt.input_modalities, vec!["text", "image"]);
+    }
+
+    #[test]
+    fn usage_response_deserializes_embedded_proxy_status() {
+        let raw = r#"{
+            "provider": {"name": "codex"},
+            "proxy_status": {
+                "state": "retrying",
+                "attempt": 2,
+                "max_attempts": 3,
+                "retry_after_sec": 4,
+                "status_code": 429,
+                "message": "Retrying 2/3 (HTTP 429)",
+                "last_cache_hit_pct": 86.5,
+                "session_cache_hit_pct": 74.0,
+                "last_error_kind": "rate_limit",
+                "updated_at": "2026-12-31T00:00:00Z"
+            }
+        }"#;
+        let parsed: UsageResponse = serde_json::from_str(raw).unwrap();
+        let st = parsed.proxy_status.expect("proxy_status present");
+        assert_eq!(st.state, "retrying");
+        assert_eq!(st.attempt, 2);
+        assert_eq!(st.max_attempts, 3);
+        assert_eq!(st.retry_after_sec, 4);
+        assert_eq!(st.status_code, 429);
+        assert_eq!(st.last_cache_hit_pct, Some(86.5));
+        assert_eq!(st.session_cache_hit_pct, Some(74.0));
+        assert_eq!(st.last_error_kind, "rate_limit");
+    }
+
+    #[tokio::test]
+    async fn gbx_control_helper_model_status_and_log_roundtrip() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            for _ in 0..5 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                assert!(
+                    req.contains("authorization: Bearer test-token")
+                        || req.contains("Authorization: Bearer test-token"),
+                    "missing auth header in request:\n{req}"
+                );
+                let first_line = req.lines().next().unwrap_or("");
+                let body = match first_line {
+                    l if l.starts_with("GET /gbx/v1/helper-model ") => {
+                        r#"{
+                        "provider": "qoder",
+                        "helper_model": "lite",
+                        "helper_model_name": "Lite",
+                        "roles": {
+                            "summary": {"model": "lite", "model_name": "Lite", "inherited": true},
+                            "compact": {"model": "efficient", "model_name": "Efficient", "inherited": false}
+                        }
+                    }"#
+                    }
+                    l if l.starts_with("POST /gbx/v1/helper-model ") => {
+                        assert!(req.contains("\"role\":\"compact\""));
+                        assert!(req.contains("\"model\":\"lite\""));
+                        assert!(req.contains("\"persist\":true"));
+                        r#"{
+                            "provider": "qoder",
+                            "helper_model": "lite",
+                            "helper_model_name": "Lite",
+                            "roles": {
+                                "compact": {"model": "lite", "model_name": "Lite", "inherited": false}
+                            },
+                            "persisted": true
+                        }"#
+                    }
+                    l if l.starts_with("GET /gbx/v1/status ") => {
+                        r#"{
+                        "provider": "codex",
+                        "status": {
+                            "state": "rate_limited",
+                            "status_code": 429,
+                            "last_error_kind": "rate_limit",
+                            "session_cache_hit_pct": 81.2
+                        },
+                        "suggested_providers": ["claude", "openrouter"]
+                    }"#
+                    }
+                    l if l.starts_with("GET /gbx/v1/log ") => r#"{"level":"off","path":""}"#,
+                    l if l.starts_with("POST /gbx/v1/log ") => {
+                        assert!(req.contains("\"level\":\"debug\""));
+                        r#"{"level":"debug","path":"/tmp/session.log"}"#
+                    }
+                    other => panic!("unexpected request: {other}"),
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let base = format!("http://{addr}/gbx/v1");
+        let hm = fetch_helper_model_from(&base, Some("test-token"))
+            .await
+            .unwrap();
+        assert_eq!(hm.provider, "qoder");
+        assert_eq!(hm.helper_model, "lite");
+        assert!(hm.roles["summary"].inherited);
+        assert_eq!(hm.roles["compact"].model, "efficient");
+
+        let updated = set_helper_model_at(
+            &base,
+            Some("test-token"),
+            &SetHelperModelRequest {
+                role: "compact".into(),
+                model: "lite".into(),
+                clear: false,
+                persist: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(updated.persisted);
+        assert_eq!(updated.roles["compact"].model, "lite");
+
+        let st = fetch_status_from(&base, Some("test-token")).await.unwrap();
+        assert_eq!(st.provider, "codex");
+        assert_eq!(st.status.state, "rate_limited");
+        assert_eq!(st.status.session_cache_hit_pct, Some(81.2));
+        assert_eq!(st.suggested_providers, vec!["claude", "openrouter"]);
+
+        let log_off = fetch_log_state_from(&base, Some("test-token"))
+            .await
+            .unwrap();
+        assert_eq!(log_off.level, "off");
+
+        let log_dbg = set_log_level_at(&base, Some("test-token"), "debug")
+            .await
+            .unwrap();
+        assert_eq!(log_dbg.level, "debug");
+        assert_eq!(log_dbg.path, "/tmp/session.log");
+
+        server.await.unwrap();
     }
 }

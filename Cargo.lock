@@ -13643,6 +13643,7 @@ dependencies = [
  "tracing",
  "xai-dirs",
  "xai-grok-config",
+ "xai-grok-env",
  "xai-grok-hooks",
  "xai-grok-permission-rules",
  "xai-grok-sampling-types",

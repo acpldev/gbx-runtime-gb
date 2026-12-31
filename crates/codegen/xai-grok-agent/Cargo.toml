@@ -25,6 +25,7 @@ chrono = { workspace = true }
 fs2 = { workspace = true }
 ignore = { workspace = true }
 xai-grok-config = { workspace = true }
+xai-grok-env = { workspace = true }
 xai-dirs = { workspace = true }
 xai-grok-permission-rules = { workspace = true }
 sha2 = { workspace = true }
@@ -41,6 +42,7 @@ default-bazel = []
 tempfile = { workspace = true }
 serde_json = { workspace = true }
 serial_test = { workspace = true }
+xai-grok-env = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

@@ -541,6 +541,10 @@ impl SessionActor {
                 crate::sampling::EffortTarget::SummaryClient,
             );
         }
+        crate::gbx_control::tag_sampler_role(
+            &mut config,
+            crate::gbx_control::InferenceRole::Summary,
+        );
         let model = config.model.clone();
         let reasoning_effort = config.reasoning_effort;
         let client =
@@ -643,7 +647,10 @@ impl SessionActor {
         cwd: &str,
         model_override: Option<&str>,
     ) -> Option<String> {
-        let sampling_client = self.prepare_chat_completion(false).await.ok()?;
+        let sampling_client = self
+            .prepare_chat_completion_with_role(false, crate::gbx_control::InferenceRole::Summary)
+            .await
+            .ok()?;
 
         let system = "You are a shell command autocomplete engine. \
             Given a partial command, output ONLY the completed command. \
@@ -775,6 +782,10 @@ impl SessionActor {
             suggest_reasoning.reserve_budget,
         );
         let reasoning_effort = suggest_reasoning.effort;
+        crate::gbx_control::tag_sampler_role(
+            &mut sampling_config,
+            crate::gbx_control::InferenceRole::Summary,
+        );
         let request_model = sampling_config.model.clone();
         let sampling_client = match xai_grok_sampler::SamplingClient::new(sampling_config) {
             Ok(client) => client,

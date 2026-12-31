@@ -436,7 +436,10 @@ impl SessionActor {
         // Build a fresh `SamplingClient` via `prepare_chat_completion` and call `conversation_collect` directly, keeping the fire invisible `run_memory_flush`, `run_dream_model_call`, and `image_describe` use the same pattern.
         // The per-session `sampler_handle` would forward streaming events on the shared sampler channel.
         // Every `ChannelToken { Text }` becomes an ACP `AgentMessageChunk`, so the pager UI would render mid-classifier reasoning and text deltas `conversation_collect` never publishes on that channel, so the client sees nothing.
-        let sampling_client = match self.prepare_chat_completion(false).await {
+        let sampling_client = match self
+            .prepare_chat_completion_with_role(false, crate::gbx_control::InferenceRole::Classifier)
+            .await
+        {
             Ok(c) => c,
             Err(err) => {
                 let detail = err.to_string();

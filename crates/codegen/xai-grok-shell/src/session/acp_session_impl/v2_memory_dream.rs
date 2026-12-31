@@ -1164,14 +1164,14 @@ impl SessionActor {
             Do not include `<!-- memory-v2 provenance -->` comments in content; they are stripped and not stored. \
             Do not mention or attempt tools, shell, workspace files, MEMORY.md, databases, archive, \
             extraction, or another Dream.";
-        let sampling_client =
-            self.prepare_chat_completion(false)
-                .await
-                .map_err(|error| V2DreamModelFailure {
-                    class: MemoryV2FailureClass::Model,
-                    detail: error.to_string(),
-                    usage: xai_grok_telemetry::memory_telemetry::MemoryV2ModelUsage::default(),
-                })?;
+        let sampling_client = self
+            .prepare_chat_completion_with_role(false, crate::gbx_control::InferenceRole::Summary)
+            .await
+            .map_err(|error| V2DreamModelFailure {
+                class: MemoryV2FailureClass::Model,
+                detail: error.to_string(),
+                usage: xai_grok_telemetry::memory_telemetry::MemoryV2ModelUsage::default(),
+            })?;
         let model = self
             .chat_state_handle
             .get_sampling_config()
