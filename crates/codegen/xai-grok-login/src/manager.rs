@@ -1758,10 +1758,26 @@ impl AuthManager {
         self.manual_auth.last_emit_for_test()
     }
     /// Spawn a background task that proactively refreshes the token ahead of expiry. Cancelled via `cancel`. Idempotent: a second call on the same `Arc` is a no-op (debug log, then return).
+    /// Under distributions that withhold [`Capability::AccountLogin`] (e.g. `Distribution::GBX`), no refreshable account token can ever be loaded, so the loop is skipped unless a refresher was explicitly wired (e.g. in tests).
     /// Sleep duration and back-off conditions are computed by [`compute_proactive_sleep`]; see its body for the six non-busy-loop guards.
     /// They are permanent_failure, non-refreshable type, no refresher, sleep-gated, dark wake with a wire-valid token, and no expires_at. `pub`: the pager's embedded-shell spawn owns this process's refresh loop.
     pub fn start_proactive_refresh(self: &Arc<Self>, cancel: CancellationToken) {
+        self.start_proactive_refresh_as(Distribution::current(), cancel);
+    }
+
+    /// Distribution-parameterized implementation of [`Self::start_proactive_refresh`].
+    pub fn start_proactive_refresh_as(
+        self: &Arc<Self>,
+        distribution: Distribution,
+        cancel: CancellationToken,
+    ) {
         use std::sync::atomic::Ordering;
+        if !distribution.allows(Capability::AccountLogin) && self.refresher.read().is_none() {
+            tracing::debug!(
+                "auth: skipping proactive refresh loop, account login withheld by distribution"
+            );
+            return;
+        }
         if self
             .proactive_started
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)

@@ -584,15 +584,32 @@ mod tests {
         // loop task's own Arc is the +1 on top of it.
         let baseline = std::sync::Arc::strong_count(&am);
 
-        // Mirror spawn_grok_shell's wiring: loop on agent_cancel, guarded until
-        // ownership transfers to SpawnedAgent.
+        // Under Distribution::GBX (AccountLogin withheld, no refresher), the
+        // proactive refresh loop is skipped completely so no 5-minute background
+        // timer wakes up in GBX sessions.
         let cancel = CancellationToken::new();
         let agent_cancel = cancel.child_token();
         am.start_proactive_refresh(agent_cancel.child_token());
+        assert!(
+            !am.proactive_refresh_started(),
+            "Distribution::GBX must skip spawning the proactive refresh loop"
+        );
+        assert_eq!(
+            std::sync::Arc::strong_count(&am),
+            baseline,
+            "skipped proactive refresh loop must not hold an AuthManager Arc"
+        );
+
+        // Mirror spawn_grok_shell's wiring on STOCK: loop on agent_cancel,
+        // guarded until ownership transfers to SpawnedAgent.
+        am.start_proactive_refresh_as(
+            xai_grok_config::Distribution::STOCK,
+            agent_cancel.child_token(),
+        );
         let guard = agent_cancel.clone().drop_guard();
         assert!(
             am.proactive_refresh_started(),
-            "the embedded shell must run the proactive refresh loop"
+            "the stock embedded shell must run the proactive refresh loop"
         );
         assert_eq!(
             std::sync::Arc::strong_count(&am),

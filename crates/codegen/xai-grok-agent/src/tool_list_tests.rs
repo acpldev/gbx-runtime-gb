@@ -218,3 +218,30 @@ fn shell_lsp_ask_and_task_tool_names_map() {
     assert_eq!(claude_tool_kind("EnterPlanMode"), None);
     assert_eq!(claude_tool_kind("ExitPlanMode"), None);
 }
+
+#[test]
+fn allowlist_treats_disabled_send_feedback_as_unmatched_not_unknown() {
+    let toolset = [
+        tool("GrokBuild:read_file", ToolKind::Read),
+        tool("GrokBuild:grep", ToolKind::Search),
+    ];
+    let allowed = entries(&["read_file", "send_feedback"]);
+    let known_tool_ids = HashSet::from(["GrokBuild:send_feedback".to_owned()]);
+
+    let listed = listed_tools(
+        ToolList::Allowlist {
+            known_tool_ids: &known_tool_ids,
+        },
+        &allowed,
+        &toolset,
+    );
+
+    assert_eq!(
+        (
+            vec!["GrokBuild:read_file"],
+            vec!["send_feedback"],
+            Vec::<&str>::new()
+        ),
+        (ids(&listed), listed.unmatched, listed.unknown)
+    );
+}

@@ -2,6 +2,7 @@
 
 use std::num::NonZeroU64;
 
+use xai_grok_config::Distribution;
 use xai_grok_sampling_types::{ApiBackend, ContentPart, ConversationItem};
 
 /// Replaces an inline image evicted to keep the request body under the proxy's 50 MB limit.
@@ -111,14 +112,31 @@ pub struct BudgetedConversation {
     pub outcome: ImageBudgetOutcome,
 }
 
+const MIB: usize = 1024 * 1024;
+
+/// Environment variable overriding the high-water image-budget trigger in MiB
+/// (reclaim target defaults to half the trigger; clamped to the provider's transport cap).
+pub const GBX_IMAGE_BUDGET_MB_ENV: &str = "GBX_GROK_IMAGE_BUDGET_MB";
+
+/// Default high-water image-budget trigger (MiB) under `Distribution::GBX`.
+/// Keeps multi-screenshot CUA sessions responsive while allowing several turns of screenshots
+/// to accumulate before a single batch eviction, preserving KV-cache prefix stability.
+pub const GBX_DEFAULT_IMAGE_BUDGET_MB: usize = 4;
+
+/// Default trigger bytes under `Distribution::GBX` when [`GBX_IMAGE_BUDGET_MB_ENV`] is unset.
+pub const GBX_IMAGE_COMPACT_TRIGGER_BYTES: usize = GBX_DEFAULT_IMAGE_BUDGET_MB * MIB;
+
+/// Default low-water reclaim target under `Distribution::GBX` (half the trigger for hysteresis).
+pub const GBX_IMAGE_COMPACT_RECLAIM_TARGET_BYTES: usize = GBX_IMAGE_COMPACT_TRIGGER_BYTES / 2;
+
+const _: () = assert!(GBX_IMAGE_COMPACT_RECLAIM_TARGET_BYTES < GBX_IMAGE_COMPACT_TRIGGER_BYTES);
+
 const TRIGGER_HEADROOM_BYTES: usize = MAX_REQUEST_BYTES - IMAGE_COMPACT_TRIGGER_BYTES;
 
 /// Below this cap the reclaim mark would meet the trigger, so smaller caps are raised to it.
 const MIN_REQUEST_BYTES: usize = 4 * TRIGGER_HEADROOM_BYTES;
 
-/// Trigger and reclaim target for a provider request-body cap.
-/// Model resolution fills the cap from `api_backend` when unset, so `None` only reaches here from a config that skipped it and gets the 50 MiB proxy default.
-pub fn image_budget_limits(max_request_bytes: Option<NonZeroU64>) -> (usize, usize) {
+fn provider_image_budget_limits(max_request_bytes: Option<NonZeroU64>) -> (usize, usize) {
     let Some(max_request_bytes) = max_request_bytes else {
         return (
             IMAGE_COMPACT_TRIGGER_BYTES,
@@ -129,6 +147,56 @@ pub fn image_budget_limits(max_request_bytes: Option<NonZeroU64>) -> (usize, usi
         .unwrap_or(usize::MAX)
         .max(MIN_REQUEST_BYTES);
     (cap - TRIGGER_HEADROOM_BYTES, cap / 2)
+}
+
+/// Pure resolver for `(trigger_bytes, reclaim_target_bytes)` given a distribution, optional
+/// provider request-body cap, and optional raw `GBX_GROK_IMAGE_BUDGET_MB` value.
+pub(crate) fn image_budget_limits_for(
+    distribution: Distribution,
+    max_request_bytes: Option<NonZeroU64>,
+    env_budget_mb: Option<&str>,
+) -> (usize, usize) {
+    let (provider_trigger, provider_reclaim) = provider_image_budget_limits(max_request_bytes);
+
+    if let Some(raw) = env_budget_mb.map(str::trim).filter(|s| !s.is_empty()) {
+        match raw.parse::<usize>() {
+            Ok(mb) if mb > 0 => {
+                let raw_trigger = mb.saturating_mul(MIB);
+                if raw_trigger >= provider_trigger {
+                    return (provider_trigger, provider_reclaim);
+                }
+                return (raw_trigger, (raw_trigger / 2).min(provider_reclaim));
+            }
+            _ => {
+                tracing::warn!(
+                    env = GBX_IMAGE_BUDGET_MB_ENV,
+                    value = %raw,
+                    "ignoring invalid image budget override; expected a positive integer in MiB"
+                );
+            }
+        }
+    }
+
+    if distribution == Distribution::GBX {
+        let trigger = GBX_IMAGE_COMPACT_TRIGGER_BYTES.min(provider_trigger);
+        let reclaim = GBX_IMAGE_COMPACT_RECLAIM_TARGET_BYTES.min(provider_reclaim);
+        return (trigger, reclaim);
+    }
+
+    (provider_trigger, provider_reclaim)
+}
+
+/// Trigger and reclaim target for a provider request-body cap.
+/// Respects `GBX_GROK_IMAGE_BUDGET_MB` when set to a positive integer (MiB), clamped to the
+/// provider cap; otherwise applies the tighter [`GBX_DEFAULT_IMAGE_BUDGET_MB`] ceiling under
+/// `Distribution::GBX` and the provider's transport cap for stock builds.
+pub fn image_budget_limits(max_request_bytes: Option<NonZeroU64>) -> (usize, usize) {
+    let env_budget = xai_grok_env::env_string(GBX_IMAGE_BUDGET_MB_ENV);
+    image_budget_limits_for(
+        Distribution::current(),
+        max_request_bytes,
+        env_budget.as_deref(),
+    )
 }
 
 /// Applies the trigger and reclaim target derived from `max_request_bytes`.
@@ -154,7 +222,8 @@ pub fn apply_image_budget_with_limits(
     let needs_image_compaction = body_bytes >= trigger_bytes;
     let mut evicted = 0;
     if needs_image_compaction && body_bytes > reclaim_target_bytes {
-        evicted = evict_images_to_budget(&mut items, body_bytes, reclaim_target_bytes);
+        evicted =
+            evict_images_to_budget(&mut items, body_bytes, trigger_bytes, reclaim_target_bytes);
     }
     let body_bytes_after = if evicted == 0 {
         body_bytes
@@ -234,6 +303,7 @@ enum ImageLocation {
 fn evict_images_to_budget(
     conversation: &mut [ConversationItem],
     current_bytes: usize,
+    trigger_bytes: usize,
     target_bytes: usize,
 ) -> usize {
     let placeholder = ContentPart::Text {
@@ -274,8 +344,14 @@ fn evict_images_to_budget(
 
     let mut running = current_bytes;
     let mut evicted = 0;
+    let mut remaining = images.len();
     for (location, image_bytes) in images {
         if running <= target_bytes {
+            break;
+        }
+        // Keep the newest image intact once evicting older ones has already brought the request
+        // below the high-water trigger; only evict the last image if it alone violates the trigger.
+        if remaining == 1 && running < trigger_bytes {
             break;
         }
         match location {
@@ -310,6 +386,7 @@ fn evict_images_to_budget(
             }
         }
         evicted += 1;
+        remaining -= 1;
     }
     evicted
 }
@@ -412,47 +489,171 @@ mod tests {
     }
 
     #[test]
-    fn limits_follow_the_request_cap() {
+    fn limits_follow_the_request_cap_in_stock_distribution() {
         assert_eq!(
-            image_budget_limits(None),
+            image_budget_limits_for(Distribution::STOCK, None, None),
             (
                 IMAGE_COMPACT_TRIGGER_BYTES,
                 IMAGE_COMPACT_RECLAIM_TARGET_BYTES
             )
         );
         assert_eq!(
-            image_budget_limits(NonZeroU64::new(30_000_000)),
+            image_budget_limits_for(Distribution::STOCK, NonZeroU64::new(30_000_000), None),
             (30_000_000 - TRIGGER_HEADROOM_BYTES, 15_000_000)
         );
         assert_eq!(
-            image_budget_limits(NonZeroU64::new(1)),
-            image_budget_limits(NonZeroU64::new(MIN_REQUEST_BYTES as u64))
+            image_budget_limits_for(Distribution::STOCK, NonZeroU64::new(1), None),
+            image_budget_limits_for(
+                Distribution::STOCK,
+                NonZeroU64::new(MIN_REQUEST_BYTES as u64),
+                None,
+            )
         );
     }
 
     #[test]
-    fn backend_defaults_scale_the_limits() {
+    fn backend_defaults_scale_the_limits_in_stock_distribution() {
         assert_eq!(
-            image_budget_limits(None),
-            image_budget_limits(Some(
-                ApiBackend::ChatCompletions.default_max_request_bytes()
-            )),
+            image_budget_limits_for(Distribution::STOCK, None, None),
+            image_budget_limits_for(
+                Distribution::STOCK,
+                Some(ApiBackend::ChatCompletions.default_max_request_bytes()),
+                None,
+            ),
             "the resolved proxy default matches the unresolved fallback"
         );
         assert_eq!(
-            image_budget_limits(Some(ApiBackend::Responses.default_max_request_bytes())),
-            image_budget_limits(Some(
-                ApiBackend::ChatCompletions.default_max_request_bytes()
-            ))
+            image_budget_limits_for(
+                Distribution::STOCK,
+                Some(ApiBackend::Responses.default_max_request_bytes()),
+                None,
+            ),
+            image_budget_limits_for(
+                Distribution::STOCK,
+                Some(ApiBackend::ChatCompletions.default_max_request_bytes()),
+                None,
+            )
         );
         assert_eq!(
             (30_000_000 - TRIGGER_HEADROOM_BYTES, 15_000_000),
-            image_budget_limits(Some(ApiBackend::Messages.default_max_request_bytes()))
+            image_budget_limits_for(
+                Distribution::STOCK,
+                Some(ApiBackend::Messages.default_max_request_bytes()),
+                None,
+            )
         );
+    }
+
+    #[test]
+    fn gbx_distribution_uses_tighter_default_and_honors_env_override() {
+        let _guard = xai_grok_env::EnvVarGuard::remove(GBX_IMAGE_BUDGET_MB_ENV);
+        assert_eq!(
+            image_budget_limits(None),
+            (
+                GBX_IMAGE_COMPACT_TRIGGER_BYTES,
+                GBX_IMAGE_COMPACT_RECLAIM_TARGET_BYTES,
+            )
+        );
+        assert_eq!(GBX_IMAGE_COMPACT_TRIGGER_BYTES, 4 * 1024 * 1024);
+        assert_eq!(GBX_IMAGE_COMPACT_RECLAIM_TARGET_BYTES, 2 * 1024 * 1024);
+
+        // Positive integer override in MiB sets trigger = N MiB, reclaim = N/2 MiB.
+        _guard.set_value("6");
+        assert_eq!(image_budget_limits(None), (6 * MIB, 3 * MIB));
+
+        _guard.set_value("1");
+        assert_eq!(image_budget_limits(None), (MIB, MIB / 2));
+
+        // Oversized override is clamped to the provider's hard transport ceiling.
+        _guard.set_value("200");
+        assert_eq!(
+            image_budget_limits(None),
+            (
+                IMAGE_COMPACT_TRIGGER_BYTES,
+                IMAGE_COMPACT_RECLAIM_TARGET_BYTES,
+            )
+        );
+        assert_eq!(
+            image_budget_limits(Some(ApiBackend::Messages.default_max_request_bytes())),
+            (30_000_000 - TRIGGER_HEADROOM_BYTES, 15_000_000)
+        );
+
+        // Zero or unparseable overrides fall back to the GBX default.
+        for bad in ["0", "-4", "abc", "   "] {
+            _guard.set_value(bad);
+            assert_eq!(
+                image_budget_limits(None),
+                (
+                    GBX_IMAGE_COMPACT_TRIGGER_BYTES,
+                    GBX_IMAGE_COMPACT_RECLAIM_TARGET_BYTES,
+                ),
+                "expected fallback to GBX default for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn gbx_cua_hysteresis_keeps_recent_screenshots_and_batches_evictions() {
+        let _guard = xai_grok_env::EnvVarGuard::remove(GBX_IMAGE_BUDGET_MB_ENV);
+        let screenshot_bytes = 700 * 1024; // ~700 KB base64 screenshot
+
+        // 5 screenshots (~3.5 MB) stay below the 4 MiB trigger — zero evictions (KV-cache warm).
+        let make_history = |count: usize| -> Vec<ConversationItem> {
+            (0..count)
+                .map(|i| {
+                    ConversationItem::tool_result_with_images(
+                        format!("call-{i}"),
+                        format!("screenshot {i}"),
+                        vec![data_image(
+                            char::from(b'A' + (i % 26) as u8),
+                            screenshot_bytes,
+                        )],
+                    )
+                })
+                .collect()
+        };
+
+        let under = apply_image_budget(make_history(5), None);
+        assert!(!under.outcome.needs_image_compaction);
+        assert_eq!(under.outcome.evicted, 0);
+
+        // 6 screenshots (~4.2 MB) cross the 4 MiB trigger and batch-evict down to <= 2 MiB,
+        // keeping the newest 2 screenshots intact.
+        let over = apply_image_budget(make_history(6), None);
+        assert!(over.outcome.needs_image_compaction);
+        assert_eq!(over.outcome.evicted, 4);
+        assert!(over.outcome.body_bytes_after <= GBX_IMAGE_COMPACT_RECLAIM_TARGET_BYTES);
+        let retained_images = inline_image_count(&over.items);
+        assert_eq!(retained_images, 2);
+        assert!(matches!(
+            over.items.last(),
+            Some(ConversationItem::ToolResult(r)) if r.images.len() == 1
+        ));
+    }
+
+    #[test]
+    fn newest_large_screenshot_survives_when_alone_under_trigger() {
+        let _guard = xai_grok_env::EnvVarGuard::remove(GBX_IMAGE_BUDGET_MB_ENV);
+        // Two 2.5 MiB screenshots cross the 4 MiB trigger, but once the older one is evicted the
+        // newest screenshot alone (~2.5 MiB) is under the 4 MiB trigger and must remain visible.
+        let history = vec![
+            ConversationItem::user_with_parts(vec![data_image('A', 2_500_000)]),
+            ConversationItem::user_with_parts(vec![data_image('B', 2_500_000)]),
+        ];
+        let budgeted = apply_image_budget(history, None);
+        assert!(budgeted.outcome.needs_image_compaction);
+        assert_eq!(budgeted.outcome.evicted, 1);
+        assert_eq!(inline_image_count(&budgeted.items), 1);
+        assert!(matches!(
+            budgeted.items.last(),
+            Some(ConversationItem::User(u))
+                if matches!(u.content.first(), Some(ContentPart::Image { url }) if url.contains('B'))
+        ));
     }
 
     #[test]
     fn below_trigger_preserves_complete_history() {
+        let _guard = xai_grok_env::EnvVarGuard::remove(GBX_IMAGE_BUDGET_MB_ENV);
         let history = mixed_history();
         let expected = serde_json::to_value(&history).unwrap();
         let budgeted = apply_image_budget(history, None);
@@ -541,6 +742,7 @@ mod tests {
 
     #[test]
     fn production_threshold_reclaims_a_batch_to_low_water_mark() {
+        let _guard = xai_grok_env::EnvVarGuard::remove(GBX_IMAGE_BUDGET_MB_ENV);
         let image_bytes = 2 * 1024 * 1024;
         let image_count = IMAGE_COMPACT_TRIGGER_BYTES / image_bytes + 2;
         let history = (0..image_count)

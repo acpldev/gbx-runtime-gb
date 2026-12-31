@@ -2135,6 +2135,14 @@ impl Config {
             .default(Distribution::current() != Distribution::GBX)
             .resolve()
     }
+    /// `send_feedback` tool gate. Default off under `Distribution::GBX` (xAI-only feedback
+    /// pipeline, matching `/feedback` and `FeedbackManager`); default on for stock builds.
+    /// Precedence: env `GBX_GROK_SEND_FEEDBACK` > default.
+    pub fn resolve_send_feedback(&self) -> Resolved<bool> {
+        BoolFlag::env("GBX_GROK_SEND_FEEDBACK")
+            .default(Distribution::current() != Distribution::GBX)
+            .resolve()
+    }
     /// Precedence: env `GROK_IMAGE_GEN_MODEL_OVERRIDE` > `[features] image_gen_model_override` config > remote settings `image_gen_model_override`.
     /// `None` falls back to the default model (`grok-imagine-image-quality`).
     pub(crate) fn resolve_image_gen_model_override(&self) -> Option<String> {

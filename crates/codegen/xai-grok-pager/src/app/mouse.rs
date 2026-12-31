@@ -926,7 +926,7 @@ impl AgentView {
                 }
             }
             MouseEventKind::Moved => {
-                tracing::debug!(
+                tracing::trace!(
                     event = "scrollback_mouse_moved",
                     col = mouse.column,
                     row = mouse.row,

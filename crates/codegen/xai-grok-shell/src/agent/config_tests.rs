@@ -4981,6 +4981,27 @@ fn resolve_video_gen_gates() {
     );
     unsafe { std::env::remove_var("GBX_GROK_VIDEO_GEN") };
 }
+#[test]
+#[serial]
+fn resolve_send_feedback_gates() {
+    unsafe { std::env::remove_var("GBX_GROK_SEND_FEEDBACK") };
+    // Distribution::GBX disables xAI-only send_feedback by default.
+    let default_resolved = Config::default().resolve_send_feedback();
+    assert!(!default_resolved.value);
+    assert_eq!(default_resolved.source, ConfigSource::Default);
+
+    unsafe { std::env::set_var("GBX_GROK_SEND_FEEDBACK", "1") };
+    let enabled = Config::default().resolve_send_feedback();
+    assert!(enabled.value);
+    assert_eq!(enabled.source, ConfigSource::Env);
+
+    unsafe { std::env::set_var("GBX_GROK_SEND_FEEDBACK", "0") };
+    let disabled = Config::default().resolve_send_feedback();
+    assert!(!disabled.value);
+    assert_eq!(disabled.source, ConfigSource::Env);
+
+    unsafe { std::env::remove_var("GBX_GROK_SEND_FEEDBACK") };
+}
 /// Clear every env var the goal/companion resolvers read so tests start from a known baseline regardless of run order.
 fn clear_goal_envs() {
     unsafe {

@@ -271,6 +271,16 @@ impl SessionActor {
     pub(super) async fn handle_recap(&self, auto: bool) {
         use crate::session::helpers::session_recap;
 
+        // Under Distribution::GBX, automatic idle recap defaults off unless explicitly enabled
+        // via GBX_GROK_AUTO_RECAP=1 or backed by a dedicated summary helper model.
+        // Manual `/recap` (`auto == false`) is never gated here.
+        if auto && !crate::util::config::auto_recap_enabled().await {
+            tracing::debug!(
+                "skipping auto recap: disabled under Distribution::GBX without helper model"
+            );
+            return;
+        }
+
         // Snapshot before the first await
         // A prompt accepted while we await the conversation then bumps the epoch after this capture and cancels the recap
         let recap_epoch = self.recap_epoch.get();

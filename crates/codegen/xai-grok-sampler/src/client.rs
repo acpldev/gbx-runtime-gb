@@ -2165,22 +2165,42 @@ impl SamplingClient {
     ) -> Result<ConversationResponse> {
         let request_id = crate::types::RequestId::random();
         let length_policy = request.length_policy;
+        let request_start = std::time::Instant::now();
         let result = match self.api_backend() {
             ApiBackend::ChatCompletions => {
                 let (raw, meta) = self.conversation_stream(request).await?;
-                let events =
-                    crate::stream::stream_chat_completions(raw, meta, request_id, idle_timeout);
+                let events = crate::stream::chat_completions::stream_chat_completions_from(
+                    raw,
+                    meta,
+                    request_id,
+                    idle_timeout,
+                    request_start,
+                );
                 crate::stream::collect_response(events).await
             }
             ApiBackend::Responses => {
                 let (raw, meta, doom_loop) = self.conversation_stream_responses(request).await?;
-                let events =
-                    crate::stream::stream_responses(raw, meta, request_id, idle_timeout, doom_loop);
+                let events = crate::stream::responses::stream_responses_tracked(
+                    raw,
+                    meta,
+                    request_id,
+                    idle_timeout,
+                    doom_loop,
+                    std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    crate::doom_loop_recovery::FailedResponseCapture::default(),
+                    request_start,
+                );
                 crate::stream::collect_response(events).await
             }
             ApiBackend::Messages => {
                 let (raw, meta) = self.conversation_stream_messages(request).await?;
-                let events = crate::stream::stream_messages(raw, meta, request_id, idle_timeout);
+                let events = crate::stream::messages::stream_messages_from(
+                    raw,
+                    meta,
+                    request_id,
+                    idle_timeout,
+                    request_start,
+                );
                 crate::stream::collect_response(events).await
             }
         };

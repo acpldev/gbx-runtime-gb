@@ -536,6 +536,7 @@ impl acp::Agent for MvpAgent {
         if crate::gbx_control::is_configured() {
             tokio::task::spawn(async {
                 let _ = crate::gbx_control::fetch_providers().await;
+                let _ = crate::gbx_control::fetch_helper_model().await;
             });
         }
         {

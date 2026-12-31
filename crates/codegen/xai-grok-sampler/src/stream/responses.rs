@@ -204,9 +204,11 @@ pub fn stream_responses<'a>(
         doom_loop,
         Arc::new(AtomicBool::new(false)),
         FailedResponseCapture::default(),
+        Instant::now(),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn stream_responses_tracked<'a>(
     raw_stream: BoxStream<'a, Result<rs::ResponseStreamEvent, SamplingError>>,
     model_metadata: Option<ResponseModelMetadata>,
@@ -215,6 +217,7 @@ pub(crate) fn stream_responses_tracked<'a>(
     doom_loop: Option<crate::doom_loop::DoomLoopSignalCollector>,
     output_observed: Arc<AtomicBool>,
     failed_response: FailedResponseCapture,
+    stream_start: Instant,
 ) -> impl Stream<Item = SamplingEvent> + Send + 'a {
     async_stream::stream! {
         use rs::{ResponseStreamEvent, Status};
@@ -226,7 +229,6 @@ pub(crate) fn stream_responses_tracked<'a>(
             output_tokens = tracing::field::Empty,
             chunk_count = tracing::field::Empty,
         ));
-        let stream_start = Instant::now();
         let mut chunk_timestamps: Vec<Instant> = Vec::new();
 
         yield SamplingEvent::StreamStarted {
@@ -362,6 +364,7 @@ pub(crate) fn stream_responses_tracked<'a>(
                                 request_id: request_id.clone(),
                             };
                         }
+                        chunk_timestamps.push(Instant::now());
                         chunk_index += 1;
                         yield SamplingEvent::ChannelToken {
                             request_id: request_id.clone(),
@@ -381,6 +384,7 @@ pub(crate) fn stream_responses_tracked<'a>(
                                 request_id: request_id.clone(),
                             };
                         }
+                        chunk_timestamps.push(Instant::now());
                         chunk_index += 1;
                         reasoning_acc.push_str(&delta);
                         yield SamplingEvent::ChannelToken {
@@ -395,6 +399,7 @@ pub(crate) fn stream_responses_tracked<'a>(
                 // Start of a Responses FunctionCall: emit the initial id and name, and remember the output_index to tool_index mapping
                 ResponseStreamEvent::ResponseOutputItemAdded(added_event) => {
                     if let rs::OutputItem::FunctionCall(fc) = added_event.item {
+                        chunk_timestamps.push(Instant::now());
                         let tool_index = next_tool_index;
                         next_tool_index += 1;
                         output_to_tool_index.insert(added_event.output_index, tool_index);
@@ -417,6 +422,7 @@ pub(crate) fn stream_responses_tracked<'a>(
                         && let Some(&tool_index) =
                             output_to_tool_index.get(&args_event.output_index)
                     {
+                        chunk_timestamps.push(Instant::now());
                         yield SamplingEvent::ToolCallDelta {
                             request_id: request_id.clone(),
                             tool_index,
@@ -898,6 +904,7 @@ mod tests {
                 Some(collector),
                 Arc::new(AtomicBool::new(false)),
                 capture.clone(),
+                Instant::now(),
             ))
             .await;
 
@@ -1336,10 +1343,46 @@ mod tests {
             None,
             Arc::clone(&output_observed),
             FailedResponseCapture::default(),
+            Instant::now(),
         ))
         .await;
 
         assert!(output_observed.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn tracked_responses_stream_records_ttft_including_pre_wait_on_reasoning_turn() {
+        let reasoning = rs::ResponseStreamEvent::ResponseReasoningSummaryTextDelta(
+            rs_types::ResponseReasoningSummaryTextDeltaEvent {
+                sequence_number: 0,
+                item_id: "r-1".into(),
+                output_index: 0,
+                summary_index: 0,
+                delta: "planning".into(),
+            },
+        );
+        let raw = stream::iter(vec![Ok(reasoning), Ok(completed_event())]).boxed();
+        let pre_wait_start = Instant::now() - Duration::from_millis(200);
+        let events = collect(stream_responses_tracked(
+            raw,
+            None,
+            rid(),
+            Duration::from_secs(60),
+            None,
+            Arc::new(AtomicBool::new(false)),
+            FailedResponseCapture::default(),
+            pre_wait_start,
+        ))
+        .await;
+        match events.last().unwrap() {
+            SamplingEvent::Completed { metrics, .. } => {
+                let ttft = metrics
+                    .time_to_first_token_ms
+                    .expect("reasoning-only Responses turn must record ttft_ms");
+                assert!(ttft >= 200, "expected ttft >= 200ms, got {ttft}ms");
+            }
+            other => panic!("expected Completed, got {other:?}"),
+        }
     }
 
     /// A server-side code-interpreter run is emitted as a generic backend tool call named "code_interpreter", the same shape as x_search.

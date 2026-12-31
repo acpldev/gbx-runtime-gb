@@ -141,6 +141,33 @@ fn manual_recap_with_messages_requests_and_shows_spinner() {
     );
     assert!(agent.toast.is_none());
 }
+#[test]
+fn auto_recap_is_suppressed_under_gbx_without_helper_model_while_manual_works() {
+    let _env = crate::test_util::EnvVarGuard::unset(xai_grok_shell::util::config::ENV_AUTO_RECAP);
+    xai_grok_shell::gbx_control::clear_cached_helper_model();
+    let mut app = test_app_with_agent();
+    app.session_recap_available = true;
+    let id = AgentId(0);
+    {
+        let agent = app.agents.get_mut(&id).unwrap();
+        agent
+            .scrollback
+            .push_block(RenderBlock::user_prompt("hello"));
+    }
+    let auto_effects = dispatch(Action::SendRecap { auto: true }, &mut app);
+    assert!(
+        auto_effects.is_empty(),
+        "auto recap must not fire under Distribution::GBX without helper model: {auto_effects:?}"
+    );
+    let manual_effects = dispatch(Action::SendRecap { auto: false }, &mut app);
+    assert!(
+        matches!(
+            manual_effects.as_slice(),
+            [Effect::SendRecap { auto: false, .. }]
+        ),
+        "manual /recap must still fire under Distribution::GBX: {manual_effects:?}"
+    );
+}
 /// Regression: during session/load, scrollback is batched so `turn_count()` stays 0 until `end_batch`, but UserPrompt entries may already be present.
 /// Manual `/recap` must still request a recap.
 #[test]

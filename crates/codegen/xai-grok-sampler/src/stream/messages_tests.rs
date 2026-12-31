@@ -946,3 +946,55 @@ async fn pure_cache_hit_with_zero_uncached_still_emits_usage() {
     assert_eq!(usage.cached_prompt_tokens, 2500);
     assert_eq!(usage.total_tokens, 2501);
 }
+
+#[tokio::test]
+async fn ttft_includes_pre_stream_wait_and_covers_thinking_and_tool_only_turns() {
+    let raw = stream::iter(vec![
+        Ok(message_start_with_cache(100, 0, 0)),
+        Ok(MessageStreamEvent::ContentBlockStart {
+            index: 0,
+            content_block: messages::ContentBlock::Thinking {
+                thinking: String::new(),
+                signature: String::new(),
+            },
+        }),
+        Ok(MessageStreamEvent::ContentBlockDelta {
+            index: 0,
+            delta: messages::StreamDelta::ThinkingDelta {
+                thinking: "let me check".to_owned(),
+            },
+        }),
+        Ok(block_stop(0)),
+        Ok(MessageStreamEvent::ContentBlockStart {
+            index: 1,
+            content_block: messages::ContentBlock::ToolUse {
+                id: "toolu_1".to_owned(),
+                name: "read_file".to_owned(),
+                input: serde_json::json!({}),
+                cache_control: None,
+            },
+        }),
+        Ok(block_stop(1)),
+        Ok(message_delta_with_cache(10, None, None, None)),
+        Ok(MessageStreamEvent::MessageStop),
+    ])
+    .boxed();
+    let pre_wait_start = std::time::Instant::now() - Duration::from_millis(180);
+    let evs = collect(stream_messages_from(
+        raw,
+        None,
+        rid(),
+        Duration::from_secs(60),
+        pre_wait_start,
+    ))
+    .await;
+    match evs.last().expect("at least one event") {
+        SamplingEvent::Completed { metrics, .. } => {
+            let ttft = metrics
+                .time_to_first_token_ms
+                .expect("thinking + tool-only Messages turn must record ttft_ms");
+            assert!(ttft >= 180, "expected ttft >= 180ms, got {ttft}ms");
+        }
+        other => panic!("expected Completed, got {other:?}"),
+    }
+}

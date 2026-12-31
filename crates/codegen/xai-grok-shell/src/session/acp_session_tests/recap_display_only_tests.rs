@@ -741,6 +741,123 @@ async fn auto_recap_gated_does_not_emit_unavailable() {
         .await;
 }
 
+/// Under `Distribution::GBX` with no helper model and no `GBX_GROK_AUTO_RECAP=1` override,
+/// automatic idle recap (`auto = true`) must skip before making any LLM call — even when
+/// turns and idle thresholds are met — while manual `/recap` (`auto = false`) still works.
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial(gbx_auto_recap)]
+async fn auto_recap_disabled_by_default_under_gbx_unless_override_or_helper_model() {
+    use xai_grok_test_support::MockInferenceServer;
+
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let mut env_guard =
+                xai_grok_env::EnvVarGuard::remove(crate::util::config::ENV_AUTO_RECAP)
+                    .and_remove(crate::gbx_control::CONTROL_BASE_URL_ENV);
+            crate::gbx_control::clear_cached_helper_model();
+
+            let (gateway_tx, _grx) =
+                tokio::sync::mpsc::unbounded_channel::<xai_acp_lib::AcpClientMessage>();
+            let (persistence_tx, mut persistence_rx) =
+                tokio::sync::mpsc::unbounded_channel::<PersistenceMsg>();
+            let actor = create_test_actor(0, 256_000, 85, gateway_tx, persistence_tx).await;
+
+            let server = MockInferenceServer::start().await.unwrap();
+            server.set_response("We fixed the auto-recap gate.");
+            let mut cfg = actor.chat_state_handle.get_sampling_config().await.unwrap();
+            cfg.base_url = server.url();
+            cfg.api_backend = xai_grok_sampling_types::ApiBackend::Responses;
+            actor.chat_state_handle.update_sampling_config(cfg);
+
+            // Satisfy both min-turns (>= 3) and min-idle (>= 3 min) gates for auto recap.
+            actor.chat_state_handle.replace_conversation(vec![
+                ConversationItem::user("turn 1"),
+                ConversationItem::assistant("reply 1"),
+                ConversationItem::user("turn 2"),
+                ConversationItem::assistant("reply 2"),
+                ConversationItem::user("turn 3"),
+                ConversationItem::assistant("reply 3"),
+            ]);
+            let ten_min_ago = chrono::Utc::now().timestamp_millis() - 10 * 60 * 1000;
+            actor
+                .last_api_request_at
+                .store(ten_min_ago, std::sync::atomic::Ordering::Relaxed);
+
+            // 1. Default under GBX (no helper model, no env override): auto recap must NOT call LLM.
+            actor.handle_recap(true).await;
+            assert!(
+                server.requests().is_empty(),
+                "auto recap must make 0 LLM calls under GBX without helper model"
+            );
+            assert!(
+                !drained_session_recap(&mut persistence_rx),
+                "disabled auto recap must emit no SessionRecap"
+            );
+
+            // 2. Manual `/recap` (`auto = false`) must still work normally.
+            actor.handle_recap(false).await;
+            assert_eq!(
+                server.requests().len(),
+                1,
+                "manual /recap must still run under GBX"
+            );
+            assert!(drained_session_recap(&mut persistence_rx));
+
+            // Reset watermark so subsequent auto checks pass the turn watermark gate.
+            actor.last_recap_main_turn.set(0);
+
+            // 3. Dedicated summary helper model configured via gbx_control enables auto recap.
+            let mut roles = std::collections::BTreeMap::new();
+            roles.insert(
+                "summary".to_string(),
+                crate::gbx_control::HelperRoleBinding {
+                    model: "fast-helper".to_string(),
+                    model_name: "Fast Helper".to_string(),
+                    inherited: false,
+                },
+            );
+            crate::gbx_control::set_cached_helper_model(crate::gbx_control::HelperModelResponse {
+                provider: "test".to_string(),
+                roles,
+                ..Default::default()
+            });
+            actor.handle_recap(true).await;
+            assert_eq!(
+                server.requests().len(),
+                2,
+                "auto recap must proceed when a summary helper model is configured"
+            );
+            assert!(drained_session_recap(&mut persistence_rx));
+
+            // 4. Explicit GBX_GROK_AUTO_RECAP=0 disables auto recap even with helper model set.
+            actor.last_recap_main_turn.set(0);
+            env_guard = env_guard.and_set(crate::util::config::ENV_AUTO_RECAP, "0");
+            actor.handle_recap(true).await;
+            assert_eq!(
+                server.requests().len(),
+                2,
+                "GBX_GROK_AUTO_RECAP=0 must override helper model"
+            );
+
+            // 5. Explicit GBX_GROK_AUTO_RECAP=1 enables auto recap even without helper model.
+            crate::gbx_control::clear_cached_helper_model();
+            actor.last_recap_main_turn.set(0);
+            env_guard = env_guard.and_set(crate::util::config::ENV_AUTO_RECAP, "1");
+            actor.handle_recap(true).await;
+            assert_eq!(
+                server.requests().len(),
+                3,
+                "GBX_GROK_AUTO_RECAP=1 must enable auto recap without helper model"
+            );
+            assert!(drained_session_recap(&mut persistence_rx));
+            drop(env_guard);
+        })
+        .await;
+
+    crate::gbx_control::clear_cached_helper_model();
+}
+
 /// A recap over a huge session sends a capped transcript and leaves the conversation unmutated (display-only).
 #[tokio::test(flavor = "current_thread")]
 async fn manual_recap_caps_transcript_and_is_display_only() {

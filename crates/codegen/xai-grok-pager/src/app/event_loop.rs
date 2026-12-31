@@ -3099,9 +3099,12 @@ fn plugin_cta_marketplace_from(config: &toml::Value) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 /// True only when the terminal has been unfocused past the recap threshold (once per away period, gated by [`FocusTracker::recap_due`]).
-/// The shell must have rolled out session recap (`session_recap_available`), with no opt-out via `ui.notifications.session_recap`.
+/// The shell must have rolled out session recap (`session_recap_available`), automatic idle recap must be enabled
+/// (under `Distribution::GBX` this requires `GBX_GROK_AUTO_RECAP=1` or a configured summary helper model),
+/// with no opt-out via `ui.notifications.session_recap`.
 fn should_pregenerate_away_recap(app: &AppView) -> bool {
     if !(app.session_recap_available
+        && xai_grok_shell::util::config::auto_recap_enabled_sync()
         && app.notification_service.focus_tracker.recap_due()
         && app.notification_service.config().session_recap)
     {
@@ -3354,6 +3357,7 @@ async fn drain_and_process(
                     needs_draw = true;
                 }
                 let recap_due = app.session_recap_available
+                    && xai_grok_shell::util::config::auto_recap_enabled_sync()
                     && app.notification_service.focus_tracker.recap_due()
                     && app.notification_service.config().session_recap;
                 app.notification_service.focus_tracker.on_focus_gained();

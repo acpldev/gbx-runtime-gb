@@ -217,3 +217,56 @@ fn plugin_inline_direct_map_loads_http_server() {
     };
     assert_eq!("https://mcp.sentry.dev/mcp", http.url);
 }
+
+#[test]
+fn merge_file_mcp_server_configs_deduplicates_back_to_back_json_scans_and_invalidates_on_change() {
+    use std::sync::atomic::Ordering;
+
+    let workspace = Workspace::new();
+    let mcp_json = workspace.path().join(".mcp.json");
+    std::fs::write(
+        &mcp_json,
+        r#"{"mcpServers":{"alpha":{"type":"http","url":"https://alpha.example/mcp"}}}"#,
+    )
+    .unwrap();
+    let sources = workspace.sources(vec![], vec![mcp_json.clone()]);
+
+    if let Ok(mut guard) = JSON_MCP_SCAN_CACHE.lock() {
+        *guard = None;
+    }
+    let before = JSON_MCP_DISK_SCAN_COUNT.load(Ordering::SeqCst);
+
+    let first = merge_file_mcp_server_configs(&sources);
+    let second = merge_file_mcp_server_configs(&sources);
+    assert_eq!(
+        JSON_MCP_DISK_SCAN_COUNT.load(Ordering::SeqCst) - before,
+        1,
+        "back-to-back startup MCP scans with unchanged files must reuse the cached JSON scan"
+    );
+    assert!(first.contains_key("alpha"));
+    assert_eq!(first.len(), second.len());
+
+    // Editing `.mcp.json` changes file metadata and must immediately invalidate the cache.
+    std::fs::write(
+        &mcp_json,
+        r#"{"mcpServers":{"alpha":{"type":"http","url":"https://alpha.example/mcp"},"beta":{"type":"http","url":"https://beta.example/mcp"}}}"#,
+    )
+    .unwrap();
+    let after_edit = merge_file_mcp_server_configs(&sources);
+    assert_eq!(
+        JSON_MCP_DISK_SCAN_COUNT.load(Ordering::SeqCst) - before,
+        2,
+        "editing .mcp.json must invalidate the cached JSON MCP scan"
+    );
+    assert!(after_edit.contains_key("beta"));
+
+    // Deleting `.mcp.json` must also invalidate the cache immediately.
+    std::fs::remove_file(&mcp_json).unwrap();
+    let after_remove = merge_file_mcp_server_configs(&sources);
+    assert_eq!(
+        JSON_MCP_DISK_SCAN_COUNT.load(Ordering::SeqCst) - before,
+        3,
+        "removing .mcp.json must invalidate the cached JSON MCP scan"
+    );
+    assert!(!after_remove.contains_key("alpha"));
+}

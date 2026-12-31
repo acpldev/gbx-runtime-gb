@@ -1,6 +1,66 @@
 use toml::Value as TomlValue;
 use xai_grok_sampling_types::ReasoningEffort;
 
+/// Env override for automatic idle `/recap` (`auto = true`): `GBX_GROK_AUTO_RECAP=0/1`.
+/// Under `Distribution::GBX`, automatic idle recap defaults OFF unless explicitly enabled
+/// via this env var or when a dedicated `summary` helper model is configured.
+/// Manual `/recap` (`auto = false`) is never affected by this gate.
+pub const ENV_AUTO_RECAP: &str = "GBX_GROK_AUTO_RECAP";
+
+/// Pure gate deciding whether automatic idle `/recap` (`auto = true`) may fire.
+///
+/// Precedence:
+/// 1. Explicit `GBX_GROK_AUTO_RECAP` env override (`true` enables, `false` disables).
+/// 2. Under `Distribution::GBX`, enabled only when a dedicated summary helper model is configured.
+/// 3. Under stock builds, defaults enabled.
+pub fn resolve_auto_recap_enabled_for(
+    distribution: xai_grok_config::Distribution,
+    env_override: Option<bool>,
+    has_helper_model: bool,
+) -> bool {
+    if let Some(explicit) = env_override {
+        return explicit;
+    }
+    if distribution == xai_grok_config::Distribution::GBX {
+        return has_helper_model;
+    }
+    true
+}
+
+/// Synchronous check for UI/pager callers (reads cached GBX helper-model state without network I/O).
+pub fn auto_recap_enabled_sync() -> bool {
+    let env_override = xai_grok_config::env_bool(ENV_AUTO_RECAP);
+    let has_helper = crate::gbx_control::has_cached_summary_helper_model().unwrap_or(false);
+    resolve_auto_recap_enabled_for(
+        xai_grok_config::Distribution::current(),
+        env_override,
+        has_helper,
+    )
+}
+
+/// Authoritative async check for shell recap handlers.
+/// When `GBX_GROK_AUTO_RECAP` is unset under `Distribution::GBX`, checks cached helper-model
+/// bindings and lazily fetches `/gbx/v1/helper-model` once if `gbx_control` is configured.
+pub(crate) async fn auto_recap_enabled() -> bool {
+    let env_override = xai_grok_config::env_bool(ENV_AUTO_RECAP);
+    if let Some(explicit) = env_override {
+        return explicit;
+    }
+    let dist = xai_grok_config::Distribution::current();
+    if dist != xai_grok_config::Distribution::GBX {
+        return true;
+    }
+    let has_helper = match crate::gbx_control::has_cached_summary_helper_model() {
+        Some(v) => v,
+        None if crate::gbx_control::is_configured() => crate::gbx_control::fetch_helper_model()
+            .await
+            .ok()
+            .is_some_and(|resp| resp.has_summary_helper()),
+        None => false,
+    };
+    resolve_auto_recap_enabled_for(dist, None, has_helper)
+}
+
 const SESSION_RECAP_MODEL_DEFAULT: &str = "grok-4.5";
 const SESSION_RECAP_REASONING_EFFORT_DEFAULT: ReasoningEffort = ReasoningEffort::Low;
 /// Pasted logs or files can make a user message huge; its opening carries the ask.
@@ -188,5 +248,45 @@ mod tests {
             coerce_session_recap_json(serde_json::json!({"timeout_ms": "x"})),
             None
         );
+    }
+
+    #[test]
+    fn auto_recap_gate_defaults_off_under_gbx_without_helper_model() {
+        use xai_grok_config::Distribution;
+
+        // GBX defaults off when no helper model and no explicit env override
+        assert!(!resolve_auto_recap_enabled_for(
+            Distribution::GBX,
+            None,
+            false
+        ));
+        // GBX enables auto recap when a dedicated summary helper model is configured
+        assert!(resolve_auto_recap_enabled_for(
+            Distribution::GBX,
+            None,
+            true
+        ));
+        // Explicit env overrides beat defaults and helper-model state
+        assert!(resolve_auto_recap_enabled_for(
+            Distribution::GBX,
+            Some(true),
+            false
+        ));
+        assert!(!resolve_auto_recap_enabled_for(
+            Distribution::GBX,
+            Some(false),
+            true
+        ));
+        // Stock builds default on unless explicitly disabled via env
+        assert!(resolve_auto_recap_enabled_for(
+            Distribution::STOCK,
+            None,
+            false
+        ));
+        assert!(!resolve_auto_recap_enabled_for(
+            Distribution::STOCK,
+            Some(false),
+            false
+        ));
     }
 }

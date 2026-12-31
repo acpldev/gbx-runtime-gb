@@ -73,6 +73,7 @@ pub struct AgentBuilder {
     subagents_enabled: bool,
     background_workflows_enabled: bool,
     ask_user_question_enabled: bool,
+    send_feedback_enabled: bool,
     subagent_toggle: HashMap<String, bool>,
     task_model_slugs: Vec<String>,
     task_model_selection: TaskModelSelection,
@@ -276,6 +277,22 @@ fn apply_workflow_tool_gates(
             .retain(|tool| tool.kind != Some(ToolKind::Workflow));
     }
 }
+const GBX_SEND_FEEDBACK_ENV: &str = "GBX_GROK_SEND_FEEDBACK";
+
+fn default_send_feedback_enabled_for(
+    distribution: xai_grok_config::Distribution,
+    env_override: Option<bool>,
+) -> bool {
+    env_override.unwrap_or(distribution != xai_grok_config::Distribution::GBX)
+}
+
+fn default_send_feedback_enabled() -> bool {
+    default_send_feedback_enabled_for(
+        xai_grok_config::Distribution::current(),
+        xai_grok_env::env_bool(GBX_SEND_FEEDBACK_ENV),
+    )
+}
+
 impl AgentBuilder {
     pub fn new(
         working_directory: PathBuf,
@@ -329,6 +346,7 @@ impl AgentBuilder {
             subagents_enabled: false,
             background_workflows_enabled: false,
             ask_user_question_enabled: true,
+            send_feedback_enabled: default_send_feedback_enabled(),
             subagent_toggle: HashMap::new(),
             task_model_slugs: Vec::new(),
             task_model_selection: TaskModelSelection::default(),
@@ -617,6 +635,12 @@ impl AgentBuilder {
         self.ask_user_question_enabled = enabled;
         self
     }
+    /// Gates the xAI-only `send_feedback` tool (defaults off under `Distribution::GBX`, overridable
+    /// via `GBX_GROK_SEND_FEEDBACK`). Subagents never receive `send_feedback` even when enabled.
+    pub fn with_send_feedback_enabled(mut self, enabled: bool) -> Self {
+        self.send_feedback_enabled = enabled;
+        self
+    }
     /// `[subagents.toggle]`: omitted agents default to enabled; controls Task-description listing and spawn-time acceptance.
     pub fn with_subagent_toggle(mut self, toggle: HashMap<String, bool>) -> Self {
         self.subagent_toggle = toggle;
@@ -769,7 +793,8 @@ impl AgentBuilder {
                     | BuiltinAgentName::GrokBuildAskUser
             )
         );
-        if self.prompt_audience == PromptAudience::Primary
+        if self.send_feedback_enabled
+            && self.prompt_audience == PromptAudience::Primary
             && is_parent_grok_build
             && !tool_config
                 .tools
@@ -875,7 +900,9 @@ impl AgentBuilder {
                 .tools
                 .retain(|tc| tc.id != mem_search_id && tc.id != mem_get_id);
         }
-        if self.prompt_audience == crate::prompt::context::PromptAudience::Subagent {
+        if self.prompt_audience == crate::prompt::context::PromptAudience::Subagent
+            || !self.send_feedback_enabled
+        {
             let feedback_id = xai_grok_tools::registry::types::ToolConfig::for_tool::<
                 xai_grok_tools::implementations::grok_build::SendFeedbackTool,
             >()
@@ -883,16 +910,16 @@ impl AgentBuilder {
             let feedback_name =
                 xai_grok_tools::implementations::grok_build::SEND_FEEDBACK_TOOL_NAME;
             tool_config.tools.retain(|tool| {
-                !matches!(
-                    tool.kind,
-                    Some(
-                        xai_grok_tools::types::tool::ToolKind::AskUser
-                            | xai_grok_tools::types::tool::ToolKind::Feedback
-                    )
-                ) && tool.id != feedback_id
+                tool.kind != Some(xai_grok_tools::types::tool::ToolKind::Feedback)
+                    && tool.id != feedback_id
                     && tool.id != feedback_name
                     && tool.name_override.as_deref() != Some(feedback_name)
             });
+        }
+        if self.prompt_audience == crate::prompt::context::PromptAudience::Subagent {
+            tool_config
+                .tools
+                .retain(|tool| tool.kind != Some(xai_grok_tools::types::tool::ToolKind::AskUser));
         } else if !self.ask_user_question_enabled {
             let ask_user_id = format!(
                 "{}:ask_user_question",
@@ -1832,6 +1859,7 @@ mod tests {
         .expect("agent should build for every pager-reachable flag combination")
     }
     #[tokio::test]
+    #[serial_test::serial]
     async fn pager_flag_combinations_satisfy_tool_invariants() {
         use crate::config::AgentDefinition;
         struct PagerFlagCase {
@@ -1953,13 +1981,17 @@ mod tests {
                 unresolved_template_markers(&defs),
                 "[{label}] rendered descriptions must not leak template markers"
             );
-            assert!(
+            let expected_send_feedback =
+                xai_grok_config::Distribution::current() != xai_grok_config::Distribution::GBX;
+            assert_eq!(
                 names.contains(&"send_feedback"),
-                "[{label}] parent grok-build sessions must advertise send_feedback; got tools: {names:?}"
+                expected_send_feedback,
+                "[{label}] send_feedback advertisement must follow Distribution default (GBX disables it); got tools: {names:?}"
             );
-            assert!(
+            assert_eq!(
                 builtin_names.contains(&"send_feedback"),
-                "[{label}] parent grok-build built-in definitions must advertise send_feedback; got tools: {builtin_names:?}"
+                expected_send_feedback,
+                "[{label}] parent grok-build built-in definitions must follow Distribution default for send_feedback; got tools: {builtin_names:?}"
             );
             assert!(
                 names.contains(&"enter_plan_mode"),
@@ -2126,6 +2158,105 @@ mod tests {
                     "subagents must not receive {parent_only}: {names:?}"
                 );
             }
+        }
+    }
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn send_feedback_disabled_by_default_under_gbx_and_overridable() {
+        use xai_grok_config::Distribution;
+        use xai_grok_tools::computer::local::LocalTerminalBackend;
+        use xai_grok_tools::notification::ToolNotificationHandle;
+
+        assert!(default_send_feedback_enabled_for(Distribution::STOCK, None));
+        assert!(!default_send_feedback_enabled_for(Distribution::GBX, None));
+        assert!(default_send_feedback_enabled_for(
+            Distribution::GBX,
+            Some(true)
+        ));
+        assert!(!default_send_feedback_enabled_for(
+            Distribution::STOCK,
+            Some(false)
+        ));
+
+        for (label, def) in [
+            (
+                "grok-build",
+                crate::config::AgentDefinition::default_grok_build(),
+            ),
+            (
+                "grok-build-plan",
+                crate::config::AgentDefinition::grok_build_plan(),
+            ),
+        ] {
+            // Default under Distribution::GBX (env unset) omits send_feedback.
+            let default_builder = {
+                let _guard = xai_grok_env::EnvVarGuard::remove(GBX_SEND_FEEDBACK_ENV);
+                AgentBuilder::new(
+                    std::env::temp_dir(),
+                    Arc::new(LocalTerminalBackend::new()),
+                    ToolNotificationHandle::noop(),
+                )
+            };
+            let default_names: Vec<String> = default_builder
+                .from_definition(def.clone())
+                .build()
+                .await
+                .expect("default GBX agent should build")
+                .tool_definitions()
+                .await
+                .into_iter()
+                .map(|d| d.function.name)
+                .collect();
+            assert!(
+                !default_names.iter().any(|n| n == "send_feedback"),
+                "[{label}] GBX must disable send_feedback by default: {default_names:?}"
+            );
+
+            // Explicit GBX_GROK_SEND_FEEDBACK=1 re-enables send_feedback for parent sessions.
+            let enabled_builder = {
+                let _guard = xai_grok_env::EnvVarGuard::set(GBX_SEND_FEEDBACK_ENV, "1");
+                AgentBuilder::new(
+                    std::env::temp_dir(),
+                    Arc::new(LocalTerminalBackend::new()),
+                    ToolNotificationHandle::noop(),
+                )
+            };
+            let enabled_names: Vec<String> = enabled_builder
+                .from_definition(def.clone())
+                .build()
+                .await
+                .expect("env-enabled agent should build")
+                .tool_definitions()
+                .await
+                .into_iter()
+                .map(|d| d.function.name)
+                .collect();
+            assert!(
+                enabled_names.iter().any(|n| n == "send_feedback"),
+                "[{label}] GBX_GROK_SEND_FEEDBACK=1 must advertise send_feedback: {enabled_names:?}"
+            );
+
+            // Subagents still never receive send_feedback even when explicitly enabled.
+            let subagent_names: Vec<String> = AgentBuilder::new(
+                std::env::temp_dir(),
+                Arc::new(LocalTerminalBackend::new()),
+                ToolNotificationHandle::noop(),
+            )
+            .from_definition(def)
+            .with_send_feedback_enabled(true)
+            .with_prompt_audience(crate::prompt::context::PromptAudience::Subagent)
+            .build()
+            .await
+            .expect("subagent should build")
+            .tool_definitions()
+            .await
+            .into_iter()
+            .map(|d| d.function.name)
+            .collect();
+            assert!(
+                !subagent_names.iter().any(|n| n == "send_feedback"),
+                "[{label}] subagent must never advertise send_feedback: {subagent_names:?}"
+            );
         }
     }
     async fn workflow_tool_names(

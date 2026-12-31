@@ -2,11 +2,11 @@
 
 pub mod types;
 
-pub use types::SearchToolInput;
+pub use types::{DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT, SearchToolInput};
 
 use crate::types::output::{SearchToolOutput, ToolOutput};
 use crate::types::tool::{ToolKind, ToolNamespace};
-use crate::types::tool_index::ToolIndex;
+use crate::types::tool_index::{ToolIndex, ToolSearchResult};
 
 /// Wire name of the MCP discovery tool (see [`USE_TOOL_NAME`]).
 ///
@@ -202,6 +202,201 @@ pub fn sanitize_description(s: &str) -> String {
         .join(" ")
 }
 
+const QUERY_STOP_WORDS: &[&str] = &[
+    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in", "is", "it", "me", "my",
+    "of", "on", "or", "that", "the", "this", "to", "via", "with",
+];
+
+/// Split text into normalized lowercase tokens, handling snake_case, kebab-case,
+/// `server__tool` delimiters, punctuation, and camelCase/PascalCase boundaries.
+fn tokenize(text: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    for segment in text.split(|c: char| !c.is_alphanumeric()) {
+        if segment.is_empty() {
+            continue;
+        }
+        if segment.is_ascii() {
+            let bytes = segment.as_bytes();
+            let mut start = 0;
+            for i in 1..bytes.len() {
+                let prev = bytes.get(i - 1).copied();
+                let cur = bytes.get(i).copied();
+                let next = bytes.get(i + 1).copied();
+                let boundary = match (prev, cur) {
+                    (Some(p), Some(c)) if p.is_ascii_lowercase() && c.is_ascii_uppercase() => true,
+                    (Some(p), Some(c))
+                        if p.is_ascii_uppercase()
+                            && c.is_ascii_uppercase()
+                            && next.is_some_and(|n| n.is_ascii_lowercase()) =>
+                    {
+                        true
+                    }
+                    _ => false,
+                };
+                if boundary {
+                    if let Some(part) = segment.get(start..i) {
+                        tokens.push(part.to_ascii_lowercase());
+                    }
+                    start = i;
+                }
+            }
+            if let Some(part) = segment.get(start..)
+                && !part.is_empty()
+            {
+                tokens.push(part.to_ascii_lowercase());
+            }
+        } else {
+            tokens.push(segment.to_lowercase());
+        }
+    }
+    tokens
+}
+
+fn query_tokens(query: &str) -> Vec<String> {
+    let raw = tokenize(query);
+    let mut meaningful = Vec::new();
+    for tok in &raw {
+        if !QUERY_STOP_WORDS.contains(&tok.as_str()) && !meaningful.contains(tok) {
+            meaningful.push(tok.clone());
+        }
+    }
+    if !meaningful.is_empty() {
+        return meaningful;
+    }
+    let mut deduped = Vec::new();
+    for tok in raw {
+        if !deduped.contains(&tok) {
+            deduped.push(tok);
+        }
+    }
+    deduped
+}
+
+fn simple_stem(token: &str) -> &str {
+    if !token.is_ascii() || token.len() < 4 {
+        return token;
+    }
+    for suffix in ["ing", "ed", "es", "s", "e"] {
+        if let Some(stem) = token.strip_suffix(suffix)
+            && stem.len() >= 3
+        {
+            return stem;
+        }
+    }
+    token
+}
+
+fn token_matches(query_tok: &str, doc_tok: &str) -> bool {
+    if query_tok == doc_tok {
+        return true;
+    }
+    if query_tok.len() >= 4 && doc_tok.len() >= 4 {
+        return simple_stem(query_tok) == simple_stem(doc_tok);
+    }
+    false
+}
+
+/// Filter BM25 results to drop weak incidental matches (such as a tool matching only a single
+/// generic word like "click" or "screenshot" in a long multi-keyword query) while preserving
+/// exact tool-name lookups, single-word queries, and strong multi-token matches.
+pub(crate) fn filter_relevant_results(
+    query: &str,
+    results: Vec<ToolSearchResult>,
+    limit: usize,
+) -> Vec<ToolSearchResult> {
+    if limit == 0 || results.is_empty() {
+        return Vec::new();
+    }
+    if results.len() == 1 {
+        return results;
+    }
+
+    let q_tokens = query_tokens(query);
+    let top_score = results
+        .iter()
+        .map(|r| if r.score.is_finite() { r.score } else { 0.0 })
+        .fold(0.0_f32, f32::max);
+
+    let stats: Vec<(usize, usize)> = results
+        .iter()
+        .map(|r| {
+            let mut name_tokens = tokenize(&r.tool_name);
+            name_tokens.extend(tokenize(&r.server_name));
+            let mut body_tokens = tokenize(&r.description);
+            for param in &r.parameters {
+                body_tokens.extend(tokenize(param));
+            }
+            let mut matched = 0usize;
+            let mut name_matched = 0usize;
+            for qt in &q_tokens {
+                let in_name = name_tokens.iter().any(|dt| token_matches(qt, dt));
+                if in_name {
+                    name_matched += 1;
+                    matched += 1;
+                } else if body_tokens.iter().any(|dt| token_matches(qt, dt)) {
+                    matched += 1;
+                }
+            }
+            (matched, name_matched)
+        })
+        .collect();
+
+    let max_matched = stats.iter().map(|(matched, _)| *matched).max().unwrap_or(0);
+
+    let mut filtered: Vec<ToolSearchResult> = results
+        .iter()
+        .zip(stats.iter())
+        .filter(|(r, (matched, name_matched))| {
+            let score = if r.score.is_finite() { r.score } else { 0.0 };
+            let ratio = if top_score > 0.0 {
+                score / top_score
+            } else {
+                1.0
+            };
+
+            if q_tokens.len() <= 1 {
+                return ratio >= 0.25;
+            }
+
+            // When strong multi-token matches exist, drop single-token incidental noise unless its
+            // BM25 score is nearly tied with the top hit.
+            if max_matched >= 3 && *matched <= 1 && ratio < 0.75 {
+                return false;
+            }
+
+            // For broad queries with a dominant multi-token hit, drop tools that have no query
+            // overlap in their name/server and match less than half as many tokens as the leader.
+            if max_matched >= 4
+                && *name_matched == 0
+                && matched.saturating_mul(2) < max_matched
+                && ratio < 0.75
+            {
+                return false;
+            }
+
+            if q_tokens.len() >= 4 {
+                ratio >= 0.35 || (*name_matched >= 1 && ratio >= 0.25)
+            } else {
+                ratio >= 0.30
+            }
+        })
+        .map(|(r, _)| r.clone())
+        .collect();
+
+    if filtered.is_empty()
+        && let Some(best) = results.into_iter().max_by(|a, b| {
+            a.score
+                .partial_cmp(&b.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+    {
+        filtered.push(best);
+    }
+
+    filtered.truncate(limit);
+    filtered
+}
+
 #[derive(Debug, Default)]
 pub struct SearchTool;
 
@@ -256,7 +451,7 @@ impl xai_tool_runtime::Tool for SearchTool {
 
         let Some(tool_index) = resources.lock().await.get::<ToolIndex>().cloned() else {
             return Ok(ToolOutput::Text(
-                serde_json::to_string_pretty(&serde_json::json!({
+                serde_json::to_string(&serde_json::json!({
                     "results": [],
                     "total_hidden_tools": 0,
                     "note": "No integration tools are configured. MCP servers are not connected."
@@ -267,26 +462,28 @@ impl xai_tool_runtime::Tool for SearchTool {
         };
         let tool_index = tool_index.0.clone();
 
-        let limit = input.limit.unwrap_or(5) as usize;
+        let limit = input.limit.map_or(usize::from(DEFAULT_SEARCH_LIMIT), |n| {
+            usize::from(n.min(MAX_SEARCH_LIMIT))
+        });
         let snapshot = tool_index.search_snapshot(&input.query, limit);
+        let results = filter_relevant_results(&input.query, snapshot.results, limit);
 
         // Event: search_tool.search (telemetry — before grouping)
-        let all_results_json: Vec<serde_json::Value> = snapshot
-            .results
+        let all_results_json: Vec<serde_json::Value> = results
             .iter()
             .map(|r| serde_json::json!({"tool_name": r.tool_name, "score": r.score}))
             .collect();
         tracing::info!(
-            result_count = snapshot.results.len() as u32,
+            result_count = results.len() as u32,
             all_results = %serde_json::to_string(&all_results_json).unwrap_or_default(),
             "search_tool.search"
         );
 
         // Group results by server, preserving BM25 score order within each group. Groups are sorted by highest score
-        // (best-matching server first). snapshot.results is sorted by BM25 score descending, so the first tool per server is
+        // (best-matching server first). results is sorted by BM25 score descending, so the first tool per server is
         // the highest-scoring — used as the group score.
         let mut groups: Vec<(String, f32, Vec<serde_json::Value>)> = Vec::new();
-        for r in &snapshot.results {
+        for r in &results {
             let tool_json = serde_json::json!({
                 "tool_name": r.tool_name,
                 "description": truncate_description(&r.description),
@@ -339,8 +536,8 @@ impl xai_tool_runtime::Tool for SearchTool {
             "note": note,
         });
 
-        let result_count = snapshot.results.len();
-        let content = serde_json::to_string_pretty(&response).unwrap();
+        let result_count = results.len();
+        let content = serde_json::to_string(&response).unwrap();
         Ok(ToolOutput::SearchTool(SearchToolOutput {
             result_count,
             content,
@@ -413,6 +610,11 @@ mod tests {
             panic!("expected search tool output");
         };
         let json: serde_json::Value = serde_json::from_str(&output.content).unwrap();
+        assert!(
+            !output.content.contains('\n'),
+            "search_tool output should be compact JSON, got: {}",
+            output.content
+        );
         assert_eq!(
             json.pointer("/results/0/server"),
             Some(&serde_json::json!("Grafana"))
@@ -424,6 +626,363 @@ mod tests {
         assert_eq!(
             json.pointer("/results/0/tools/0/input_schema/properties/query/type"),
             Some(&serde_json::json!("string"))
+        );
+    }
+
+    struct RecordingToolIndex {
+        snapshot: SearchSnapshot,
+        last_limit: std::sync::Mutex<Option<usize>>,
+    }
+
+    impl ToolSearchIndex for RecordingToolIndex {
+        fn search_snapshot(&self, _query: &str, limit: usize) -> SearchSnapshot {
+            *self.last_limit.lock().unwrap() = Some(limit);
+            let mut snap = self.snapshot.clone();
+            snap.results.truncate(limit);
+            snap
+        }
+
+        fn list_server_summaries(&self) -> Vec<ServerSummary> {
+            Vec::new()
+        }
+    }
+
+    fn mock_tool(
+        server: &str,
+        short_name: &str,
+        description: &str,
+        parameters: &[&str],
+        score: f32,
+    ) -> ToolSearchResult {
+        ToolSearchResult {
+            tool_name: format!("{server}__{short_name}"),
+            server_name: server.into(),
+            description: description.into(),
+            score,
+            parameters: parameters.iter().map(|p| (*p).into()).collect(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "description": "Action to perform"},
+                    "target": {"type": "string", "description": "Target selector or coordinate"}
+                }
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn search_tool_caps_limit_and_outputs_compact_json() {
+        let tools: Vec<ToolSearchResult> = (0..15)
+            .map(|i| {
+                mock_tool(
+                    "grafana",
+                    &format!("dashboard_{i}"),
+                    "Inspect Grafana dashboard metrics",
+                    &["uid"],
+                    10.0 - (i as f32) * 0.2,
+                )
+            })
+            .collect();
+        let index = std::sync::Arc::new(RecordingToolIndex {
+            snapshot: SearchSnapshot {
+                results: tools,
+                total_hidden_tools: 15,
+                is_ready: true,
+            },
+            last_limit: std::sync::Mutex::new(None),
+        });
+        let resources = crate::types::resources::Resources::default().into_shared();
+        resources.lock().await.insert(ToolIndex(index.clone()));
+
+        let mut ctx =
+            xai_tool_runtime::ToolCallContext::new(xai_tool_protocol::ToolCallId::new_v7());
+        ctx.extensions.insert(resources);
+
+        let output = SearchTool
+            .run(
+                ctx,
+                SearchToolInput {
+                    query: "grafana".into(),
+                    limit: Some(25),
+                },
+            )
+            .await
+            .unwrap();
+        let ToolOutput::SearchTool(output) = output else {
+            panic!("expected search tool output");
+        };
+        assert_eq!(
+            *index.last_limit.lock().unwrap(),
+            Some(usize::from(MAX_SEARCH_LIMIT)),
+            "oversized caller limit must be clamped to MAX_SEARCH_LIMIT"
+        );
+        assert_eq!(output.result_count, usize::from(MAX_SEARCH_LIMIT));
+        assert!(
+            !output.content.contains('\n'),
+            "response must be compact JSON without pretty-print whitespace"
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&output.content).unwrap();
+        let pretty_len = serde_json::to_string_pretty(&parsed).unwrap().len();
+        assert!(
+            output.content.len() < pretty_len,
+            "compact JSON ({}) must be strictly smaller than pretty JSON ({})",
+            output.content.len(),
+            pretty_len
+        );
+    }
+
+    #[tokio::test]
+    async fn search_tool_filters_irrelevant_cua_tools_for_browser_cdp_query() {
+        // Mirrors a real gbx-computer-use catalog where a multi-keyword browser query used to
+        // match mobile_act/ui_act/mobile_screenshot/read_batch on single generic action tokens.
+        let cua_results = vec![
+            mock_tool(
+                "gbx-computer-use",
+                "browser_cdp",
+                "Control Chrome or Chromium via Chrome DevTools Protocol (CDP): navigate URLs, click elements, send keyboard input, evaluate JS, and capture browser screenshots.",
+                &["action", "url", "selector", "text", "key", "output_path"],
+                14.8,
+            ),
+            mock_tool(
+                "gbx-computer-use",
+                "browser_read_page",
+                "Read the active browser tab text and URL from Chrome, Safari, or Arc.",
+                &["browser", "tab_index"],
+                4.9,
+            ),
+            mock_tool(
+                "gbx-computer-use",
+                "mobile_act",
+                "Perform touch gestures, tap, click, swipe, and keyboard typing on Android or iOS mobile devices.",
+                &["device", "action", "x", "y", "text"],
+                3.4,
+            ),
+            mock_tool(
+                "gbx-computer-use",
+                "ui_act",
+                "Perform desktop GUI click, double-click, drag, and keyboard shortcut actions on native macOS/Windows apps.",
+                &["app", "action", "x", "y", "keys"],
+                3.2,
+            ),
+            mock_tool(
+                "gbx-computer-use",
+                "mobile_screenshot",
+                "Capture a screenshot of a connected Android or iOS mobile screen.",
+                &["device", "output_path"],
+                2.1,
+            ),
+            mock_tool(
+                "gbx-computer-use",
+                "ui_screenshot",
+                "Capture a screenshot of a native desktop application window.",
+                &["app", "window", "output_path"],
+                2.0,
+            ),
+            mock_tool(
+                "gbx-computer-use",
+                "read_batch",
+                "Read multiple files or screenshots in one batch call.",
+                &["paths"],
+                1.1,
+            ),
+            mock_tool(
+                "gbx-computer-use",
+                "run_batch",
+                "Run a batch of terminal commands in sequence.",
+                &["commands"],
+                0.7,
+            ),
+        ];
+
+        let resources = crate::types::resources::Resources::default().into_shared();
+        resources
+            .lock()
+            .await
+            .insert(ToolIndex(std::sync::Arc::new(StaticToolIndex {
+                snapshot: SearchSnapshot {
+                    results: cua_results,
+                    total_hidden_tools: 14,
+                    is_ready: true,
+                },
+            })));
+        let mut ctx =
+            xai_tool_runtime::ToolCallContext::new(xai_tool_protocol::ToolCallId::new_v7());
+        ctx.extensions.insert(resources);
+
+        let output = SearchTool
+            .run(
+                ctx,
+                SearchToolInput {
+                    query: "browser navigate screenshot click keyboard CDP chrome devtools".into(),
+                    limit: Some(25),
+                },
+            )
+            .await
+            .unwrap();
+        let ToolOutput::SearchTool(output) = output else {
+            panic!("expected search tool output");
+        };
+        assert!(!output.content.contains('\n'));
+        let json: serde_json::Value = serde_json::from_str(&output.content).unwrap();
+        let names: Vec<&str> = json
+            .pointer("/results/0/tools")
+            .and_then(|v| v.as_array())
+            .expect("tools array")
+            .iter()
+            .filter_map(|t| t.get("tool_name").and_then(|n| n.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "gbx-computer-use__browser_cdp",
+                "gbx-computer-use__browser_read_page",
+            ],
+            "only relevant browser tools should survive filtering; got: {names:?}"
+        );
+        assert_eq!(output.result_count, 2);
+    }
+
+    #[test]
+    fn filter_drops_nameless_weak_overlap_even_under_bm25_length_penalty() {
+        // Simulate BM25 length normalization penalizing a long browser_cdp doc so mobile_act
+        // reaches ~40% of browser_cdp's score despite matching only generic "click" + "keyboard".
+        let results = vec![
+            mock_tool(
+                "gbx-computer-use",
+                "browser_cdp",
+                "Control Chrome via CDP DevTools: navigate, screenshot, click, keyboard input.",
+                &["action", "url"],
+                8.0,
+            ),
+            mock_tool(
+                "gbx-computer-use",
+                "browser_read_page",
+                "Read open Chrome browser tab contents.",
+                &["browser"],
+                3.4,
+            ),
+            mock_tool(
+                "gbx-computer-use",
+                "mobile_act",
+                "Click and type via keyboard on Android mobile devices.",
+                &["action"],
+                3.2,
+            ),
+        ];
+        let filtered = filter_relevant_results(
+            "browser navigate screenshot click keyboard CDP chrome devtools",
+            results,
+            8,
+        );
+        let names: Vec<&str> = filtered.iter().map(|r| r.tool_name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "gbx-computer-use__browser_cdp",
+                "gbx-computer-use__browser_read_page",
+            ]
+        );
+    }
+
+    #[test]
+    fn filter_preserves_exact_tool_name_single_word_and_short_queries() {
+        // Exact tool name (single fast-path result) always survives.
+        let exact = vec![mock_tool(
+            "gbx-computer-use",
+            "mobile_act",
+            "Tap and swipe on mobile devices",
+            &["action"],
+            1.0,
+        )];
+        let kept = filter_relevant_results("gbx-computer-use__mobile_act", exact, 5);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].tool_name, "gbx-computer-use__mobile_act");
+
+        // Single-word generic query ("screenshot") keeps all screenshot tools across domains.
+        let screenshot_tools = vec![
+            mock_tool(
+                "gbx-computer-use",
+                "mobile_screenshot",
+                "Capture mobile screenshot",
+                &[],
+                4.2,
+            ),
+            mock_tool(
+                "gbx-computer-use",
+                "ui_screenshot",
+                "Capture desktop UI screenshot",
+                &[],
+                4.0,
+            ),
+            mock_tool(
+                "gbx-computer-use",
+                "browser_cdp",
+                "Chrome CDP navigation and screenshot capture",
+                &[],
+                2.5,
+            ),
+        ];
+        let kept = filter_relevant_results("screenshot", screenshot_tools, 5);
+        assert_eq!(kept.len(), 3);
+
+        // Short 3-word query keeps strong multi-token matches and drops single-generic-token noise.
+        let issue_tools = vec![
+            mock_tool(
+                "linear",
+                "create_issue",
+                "Create a new Linear issue",
+                &["title"],
+                9.0,
+            ),
+            mock_tool(
+                "linear",
+                "update_issue",
+                "Update an existing Linear issue",
+                &["id"],
+                5.0,
+            ),
+            mock_tool(
+                "github",
+                "create_pr",
+                "Create a GitHub pull request",
+                &["title"],
+                1.4,
+            ),
+        ];
+        let kept = filter_relevant_results("create linear issue", issue_tools, 5);
+        let names: Vec<&str> = kept.iter().map(|r| r.tool_name.as_str()).collect();
+        assert_eq!(names, vec!["linear__create_issue", "linear__update_issue"]);
+    }
+
+    #[tokio::test]
+    async fn search_tool_missing_index_returns_compact_json() {
+        let resources = crate::types::resources::Resources::default().into_shared();
+        let mut ctx =
+            xai_tool_runtime::ToolCallContext::new(xai_tool_protocol::ToolCallId::new_v7());
+        ctx.extensions.insert(resources);
+
+        let output = SearchTool
+            .run(
+                ctx,
+                SearchToolInput {
+                    query: "anything".into(),
+                    limit: None,
+                },
+            )
+            .await
+            .unwrap();
+        let ToolOutput::Text(out) = output else {
+            panic!("expected text output when ToolIndex is absent");
+        };
+        assert!(
+            !out.text.contains('\n'),
+            "expected compact JSON, got: {}",
+            out.text
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&out.text).unwrap();
+        assert_eq!(
+            parsed.get("total_hidden_tools"),
+            Some(&serde_json::json!(0))
         );
     }
 

@@ -13324,6 +13324,8 @@ dependencies = [
  "tracing",
  "xai-compaction-transcript",
  "xai-grok-compaction",
+ "xai-grok-config",
+ "xai-grok-env",
  "xai-grok-sampling-types",
  "xai-token-estimation",
 ]

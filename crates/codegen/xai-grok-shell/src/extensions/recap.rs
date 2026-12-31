@@ -33,6 +33,15 @@ pub async fn handle(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtResult {
         return to_ext_response(Ok(serde_json::json!({ "ok": true, "disabled": true })));
     }
 
+    // Under Distribution::GBX, automatic idle recap (`auto = true`) defaults off unless explicitly
+    // enabled via GBX_GROK_AUTO_RECAP=1 or backed by a dedicated summary helper model.
+    if req.auto && !crate::util::config::auto_recap_enabled().await {
+        tracing::debug!(
+            "auto session recap disabled under Distribution::GBX without helper model; ignoring request"
+        );
+        return to_ext_response(Ok(serde_json::json!({ "ok": true, "disabled": true })));
+    }
+
     let sid: acp::SessionId = req.session_id.clone().into();
     // An automatic recap fires when the user returns after being away; after a leader restart the reconnect may still be replaying `session/load`
     // Wait for that load to finish instead of failing with "session not found"

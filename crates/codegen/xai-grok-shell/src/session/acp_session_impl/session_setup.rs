@@ -280,14 +280,25 @@ impl SessionActor {
                 })),
             );
         }
-        tracing::info!(
-            session_id = %self.session_info.id.0,
-            trigger = trigger.as_label(),
-            command_count = commands.len(),
-            tool_count = tool_names.len(),
-            is_chat_kind = self.is_chat_kind,
-            "Advertising available slash commands",
-        );
+        if matches!(trigger, AdvertiseTrigger::UsageMeta) {
+            tracing::debug!(
+                session_id = %self.session_info.id.0,
+                trigger = trigger.as_label(),
+                command_count = commands.len(),
+                tool_count = tool_names.len(),
+                is_chat_kind = self.is_chat_kind,
+                "Advertising available slash commands",
+            );
+        } else {
+            tracing::info!(
+                session_id = %self.session_info.id.0,
+                trigger = trigger.as_label(),
+                command_count = commands.len(),
+                tool_count = tool_names.len(),
+                is_chat_kind = self.is_chat_kind,
+                "Advertising available slash commands",
+            );
+        }
         self.send_update(
             acp::SessionUpdate::AvailableCommandsUpdate(
                 acp::AvailableCommandsUpdate::new(commands).meta(meta),

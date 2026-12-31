@@ -1075,6 +1075,10 @@ pub(super) fn dispatch_send_recap(app: &mut AppView, auto: bool) -> Vec<Effect> 
         return vec![];
     }
 
+    if auto && !xai_grok_shell::util::config::auto_recap_enabled_sync() {
+        return vec![];
+    }
+
     let Some(session_id) = agent.session.session_id.clone() else {
         if !auto {
             agent.show_toast(NO_SESSION_NOTICE);

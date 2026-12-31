@@ -218,6 +218,19 @@ pub struct HelperModelResponse {
     pub persisted: bool,
 }
 
+impl HelperModelResponse {
+    /// True when a dedicated helper model is configured for `summary` (either an
+    /// explicit `summary` role binding or a global provider `helper_model`).
+    pub fn has_summary_helper(&self) -> bool {
+        if let Some(binding) = self.roles.get(InferenceRole::Summary.as_str())
+            && !binding.model.trim().is_empty()
+        {
+            return true;
+        }
+        !self.helper_model.trim().is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetHelperModelRequest {
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -369,12 +382,17 @@ struct ErrorBody {
 }
 
 static CACHED_PROVIDERS: OnceLock<RwLock<Option<ProvidersResponse>>> = OnceLock::new();
+static CACHED_HELPER_MODEL: OnceLock<RwLock<Option<HelperModelResponse>>> = OnceLock::new();
 static ACTIVE_PROVIDER: OnceLock<RwLock<Option<String>>> = OnceLock::new();
 static PROVIDER_MODEL_NAMES: OnceLock<RwLock<HashMap<String, HashMap<String, String>>>> =
     OnceLock::new();
 
 fn providers_cache() -> &'static RwLock<Option<ProvidersResponse>> {
     CACHED_PROVIDERS.get_or_init(|| RwLock::new(None))
+}
+
+fn helper_model_cache() -> &'static RwLock<Option<HelperModelResponse>> {
+    CACHED_HELPER_MODEL.get_or_init(|| RwLock::new(None))
 }
 
 fn active_provider_store() -> &'static RwLock<Option<String>> {
@@ -519,12 +537,41 @@ pub fn set_cached_providers(resp: ProvidersResponse) {
     }
 }
 
+/// Return the most recently fetched `HelperModelResponse` snapshot.
+pub fn cached_helper_model() -> Option<HelperModelResponse> {
+    helper_model_cache()
+        .read()
+        .ok()
+        .and_then(|guard| guard.clone())
+}
+
+/// Update the in-memory `HelperModelResponse` snapshot.
+pub fn set_cached_helper_model(resp: HelperModelResponse) {
+    if let Ok(mut guard) = helper_model_cache().write() {
+        *guard = Some(resp);
+    }
+}
+
+/// Clear the in-memory `HelperModelResponse` snapshot (e.g. after switching provider).
+pub fn clear_cached_helper_model() {
+    if let Ok(mut guard) = helper_model_cache().write() {
+        *guard = None;
+    }
+}
+
+/// Cached answer for whether a dedicated `summary` helper model is configured.
+/// `None` when helper-model state has not been fetched yet.
+pub fn has_cached_summary_helper_model() -> Option<bool> {
+    cached_helper_model().map(|resp| resp.has_summary_helper())
+}
+
 /// Reset all in-memory provider/model attribution and cache state (tests only).
 #[cfg(test)]
 pub fn reset_attribution_state_for_tests() {
     if let Ok(mut guard) = providers_cache().write() {
         *guard = None;
     }
+    clear_cached_helper_model();
     if let Ok(mut guard) = active_provider_store().write() {
         *guard = None;
     }
@@ -729,6 +776,7 @@ pub async fn switch_provider(
     )
     .await?;
     update_cached_after_switch(&resp);
+    clear_cached_helper_model();
     Ok(resp)
 }
 
@@ -780,7 +828,9 @@ pub async fn switch_provider_at(
 pub async fn fetch_helper_model() -> Result<HelperModelResponse, String> {
     let base =
         control_base_url().ok_or_else(|| "GBX control gateway is not configured".to_string())?;
-    fetch_helper_model_from(&base, control_api_key().as_deref()).await
+    let resp = fetch_helper_model_from(&base, control_api_key().as_deref()).await?;
+    set_cached_helper_model(resp.clone());
+    Ok(resp)
 }
 
 pub async fn fetch_helper_model_from(
@@ -814,7 +864,9 @@ pub async fn fetch_helper_model_from(
 pub async fn set_helper_model(req: &SetHelperModelRequest) -> Result<HelperModelResponse, String> {
     let base =
         control_base_url().ok_or_else(|| "GBX control gateway is not configured".to_string())?;
-    set_helper_model_at(&base, control_api_key().as_deref(), req).await
+    let resp = set_helper_model_at(&base, control_api_key().as_deref(), req).await?;
+    set_cached_helper_model(resp.clone());
+    Ok(resp)
 }
 
 pub async fn set_helper_model_at(

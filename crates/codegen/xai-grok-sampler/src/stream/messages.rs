@@ -63,6 +63,22 @@ pub fn stream_messages<'a>(
     request_id: RequestId,
     idle_timeout: Duration,
 ) -> impl Stream<Item = SamplingEvent> + Send + 'a {
+    stream_messages_from(
+        raw_stream,
+        model_metadata,
+        request_id,
+        idle_timeout,
+        Instant::now(),
+    )
+}
+
+pub(crate) fn stream_messages_from<'a>(
+    raw_stream: BoxStream<'a, Result<MessageStreamEvent, SamplingError>>,
+    model_metadata: Option<ResponseModelMetadata>,
+    request_id: RequestId,
+    idle_timeout: Duration,
+    stream_start: Instant,
+) -> impl Stream<Item = SamplingEvent> + Send + 'a {
     async_stream::stream! {
         use messages::{ContentBlock, StreamDelta};
 
@@ -73,7 +89,6 @@ pub fn stream_messages<'a>(
             output_tokens = tracing::field::Empty,
             chunk_count = tracing::field::Empty,
         ));
-        let stream_start = Instant::now();
         let mut chunk_timestamps: Vec<Instant> = Vec::new();
 
         yield SamplingEvent::StreamStarted {
@@ -227,6 +242,7 @@ pub fn stream_messages<'a>(
                         }
                     }
                     ContentBlock::ToolUse { id, name, .. } => {
+                        chunk_timestamps.push(Instant::now());
                         let tool_index = next_tool_index;
                         next_tool_index += 1;
                         block_to_tool_index.insert(index, tool_index);
@@ -276,6 +292,7 @@ pub fn stream_messages<'a>(
                                             request_id: request_id.clone(),
                                         };
                                     }
+                                    chunk_timestamps.push(Instant::now());
                                     chunk_index += 1;
                                     yield SamplingEvent::ChannelToken {
                                         request_id: request_id.clone(),
@@ -315,6 +332,9 @@ pub fn stream_messages<'a>(
                                 }
                             }
                             StreamDelta::InputJsonDelta { partial_json } => {
+                                if !partial_json.is_empty() {
+                                    chunk_timestamps.push(Instant::now());
+                                }
                                 state.args_acc.push_str(&partial_json);
                                 if let Some(&tool_index) = block_to_tool_index.get(&index) {
                                     yield SamplingEvent::ToolCallDelta {

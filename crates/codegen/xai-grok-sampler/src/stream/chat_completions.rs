@@ -26,6 +26,25 @@ pub fn stream_chat_completions<'a>(
     request_id: RequestId,
     idle_timeout: Duration,
 ) -> impl Stream<Item = SamplingEvent> + Send + 'a {
+    stream_chat_completions_from(
+        raw_stream,
+        model_metadata,
+        request_id,
+        idle_timeout,
+        Instant::now(),
+    )
+}
+
+/// Same as [`stream_chat_completions`], anchored to an earlier `stream_start` (captured before
+/// sending the HTTP request) so `time_to_first_token_ms` and `time_to_last_byte_ms` include
+/// upstream `waiting_model` latency.
+pub(crate) fn stream_chat_completions_from<'a>(
+    raw_stream: BoxStream<'a, Result<ChatCompletionChunk, SamplingError>>,
+    model_metadata: Option<ResponseModelMetadata>,
+    request_id: RequestId,
+    idle_timeout: Duration,
+    stream_start: Instant,
+) -> impl Stream<Item = SamplingEvent> + Send + 'a {
     async_stream::stream! {
         let decode_region = crate::span_timing::Region::from_span(tracing::info_span!(
             "sampling.stream_decode",
@@ -34,7 +53,6 @@ pub fn stream_chat_completions<'a>(
             output_tokens = tracing::field::Empty,
             chunk_count = tracing::field::Empty,
         ));
-        let stream_start = Instant::now();
         let mut chunk_timestamps: Vec<Instant> = Vec::new();
 
         // Emit StreamStarted before reading any chunks so subscribers can record TTFB / TTLB baselines
@@ -169,6 +187,7 @@ pub fn stream_chat_completions<'a>(
                         };
                     }
                     chunk_has_content = true;
+                    chunk_timestamps.push(Instant::now());
                     chunk_index += 1;
                     reasoning_acc.push_str(&thought);
                     yield SamplingEvent::ChannelToken {
@@ -179,8 +198,13 @@ pub fn stream_chat_completions<'a>(
                     };
                 }
 
+                let mut recorded_tool_chunk_ts = false;
                 for tc_delta in delta.tool_calls.into_iter() {
                     chunk_has_content = true;
+                    if !recorded_tool_chunk_ts {
+                        chunk_timestamps.push(Instant::now());
+                        recorded_tool_chunk_ts = true;
+                    }
 
                     let entry = tool_call_acc
                         .entry(tc_delta.index)
@@ -868,6 +892,88 @@ mod tests {
         match events.last().unwrap() {
             SamplingEvent::Completed { response, .. } => {
                 assert_eq!(response.cost_usd_ticks, Some(99));
+            }
+            other => panic!("expected Completed, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn ttft_includes_pre_stream_wait_and_covers_reasoning_and_tool_only_turns() {
+        // 1. Reasoning-only + tool-call turn (no visible text) must still record ttft_ms,
+        //    and must include pre-stream request wait captured in `stream_start`.
+        let mut reasoning = ChatChunkDelta::default();
+        reasoning.reasoning_content = Some("thinking...".to_owned());
+        let mut tool = ChatChunkDelta::default();
+        tool.tool_calls.push(ChunkToolCallDelta {
+            index: 0,
+            id: Some("call_1".to_owned()),
+            kind: Some("function".to_owned()),
+            function: Some(ToolCallFunctionDelta {
+                name: Some("read_file".to_owned()),
+                arguments: Some("{\"path\":\"a.rs\"}".to_owned()),
+            }),
+        });
+        let chunks: Vec<Result<ChatCompletionChunk, SamplingError>> = vec![
+            Ok(make_chunk(vec![reasoning])),
+            Ok(make_chunk(vec![tool])),
+            Ok(final_chunk(FinishReason::ToolCalls)),
+        ];
+        let pre_wait_start = Instant::now() - Duration::from_millis(250);
+        let events = collect(stream_chat_completions_from(
+            stream::iter(chunks).boxed(),
+            None,
+            rid(),
+            Duration::from_secs(60),
+            pre_wait_start,
+        ))
+        .await;
+        match events.last().unwrap() {
+            SamplingEvent::Completed { metrics, .. } => {
+                let ttft = metrics
+                    .time_to_first_token_ms
+                    .expect("reasoning/tool turn must record ttft_ms");
+                assert!(
+                    ttft >= 250,
+                    "ttft_ms must include pre-stream upstream wait (got {ttft}ms)"
+                );
+                assert!(
+                    metrics.time_to_last_byte_ms >= ttft,
+                    "ttlb_ms ({}) must be >= ttft_ms ({ttft})",
+                    metrics.time_to_last_byte_ms
+                );
+            }
+            other => panic!("expected Completed, got {other:?}"),
+        }
+
+        // 2. Pure tool-call turn (no reasoning, no text) must also record ttft_ms.
+        let mut tool_only = ChatChunkDelta::default();
+        tool_only.tool_calls.push(ChunkToolCallDelta {
+            index: 0,
+            id: Some("call_2".to_owned()),
+            kind: Some("function".to_owned()),
+            function: Some(ToolCallFunctionDelta {
+                name: Some("bash".to_owned()),
+                arguments: Some("{}".to_owned()),
+            }),
+        });
+        let tool_chunks: Vec<Result<ChatCompletionChunk, SamplingError>> = vec![
+            Ok(make_chunk(vec![tool_only])),
+            Ok(final_chunk(FinishReason::ToolCalls)),
+        ];
+        let events = collect(stream_chat_completions_from(
+            stream::iter(tool_chunks).boxed(),
+            None,
+            rid(),
+            Duration::from_secs(60),
+            Instant::now() - Duration::from_millis(120),
+        ))
+        .await;
+        match events.last().unwrap() {
+            SamplingEvent::Completed { metrics, .. } => {
+                let ttft = metrics
+                    .time_to_first_token_ms
+                    .expect("tool-only turn must record ttft_ms");
+                assert!(ttft >= 120, "expected ttft >= 120ms, got {ttft}ms");
             }
             other => panic!("expected Completed, got {other:?}"),
         }

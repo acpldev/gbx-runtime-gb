@@ -945,12 +945,24 @@ impl AcpUpdateTracker {
         scrollback: &mut ScrollbackState,
     ) -> bool {
         if !meta.is_replay {
-            debug!(
-                target: crate::tracing::ACP_UPDATE_TARGET,
-                "[acp] {} | {}",
-                update_summary(&update),
-                meta_summary(meta),
-            );
+            if matches!(
+                update,
+                acp::SessionUpdate::AgentMessageChunk(_) | acp::SessionUpdate::AgentThoughtChunk(_)
+            ) {
+                tracing::trace!(
+                    target: crate::tracing::ACP_UPDATE_TARGET,
+                    "[acp] {} | {}",
+                    update_summary(&update),
+                    meta_summary(meta),
+                );
+            } else {
+                debug!(
+                    target: crate::tracing::ACP_UPDATE_TARGET,
+                    "[acp] {} | {}",
+                    update_summary(&update),
+                    meta_summary(meta),
+                );
+            }
         }
         if self.retry_activity.is_some() {
             self.retry_activity = None;

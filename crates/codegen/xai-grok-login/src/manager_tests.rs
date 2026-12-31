@@ -1576,14 +1576,48 @@ async fn start_proactive_refresh_is_idempotent() {
     };
     mgr.hot_swap(stale_api_key);
     let cancel = CancellationToken::new();
-    mgr.start_proactive_refresh(cancel.clone());
-    mgr.start_proactive_refresh(cancel.clone());
-    mgr.start_proactive_refresh(cancel.clone());
+    mgr.start_proactive_refresh_as(xai_grok_config::Distribution::STOCK, cancel.clone());
+    mgr.start_proactive_refresh_as(xai_grok_config::Distribution::STOCK, cancel.clone());
+    mgr.start_proactive_refresh_as(xai_grok_config::Distribution::STOCK, cancel.clone());
     assert_eq!(
         mgr.proactive_start_count(),
         1,
         "start_proactive_refresh idempotency guard failed; expected exactly \
          1 spawn after 3 calls",
+    );
+    cancel.cancel();
+}
+/// Under `Distribution::GBX` (where `Capability::AccountLogin` is withheld and no refresher is wired),
+/// `start_proactive_refresh` must skip spawning the 5-minute background polling loop altogether.
+#[tokio::test]
+async fn start_proactive_refresh_skipped_under_gbx() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = Arc::new(AuthManager::new(dir.path(), GrokComConfig::default()));
+    mgr.hot_swap(GrokAuth {
+        key: "gbx-loopback-api-key".into(),
+        auth_mode: AuthMode::ApiKey,
+        expires_at: None,
+        refresh_token: None,
+        ..GrokAuth::test_default()
+    });
+    assert!(!mgr.configure_refresher(None, None));
+    let baseline_refs = Arc::strong_count(&mgr);
+    let cancel = CancellationToken::new();
+    mgr.start_proactive_refresh(cancel.clone());
+    mgr.start_proactive_refresh_as(xai_grok_config::Distribution::GBX, cancel.clone());
+    assert!(
+        !mgr.proactive_refresh_started(),
+        "GBX must not start the proactive OAuth refresh loop"
+    );
+    assert_eq!(
+        mgr.proactive_start_count(),
+        0,
+        "GBX must not spawn any proactive refresh task"
+    );
+    assert_eq!(
+        Arc::strong_count(&mgr),
+        baseline_refs,
+        "no background task may retain an AuthManager Arc under GBX"
     );
     cancel.cancel();
 }

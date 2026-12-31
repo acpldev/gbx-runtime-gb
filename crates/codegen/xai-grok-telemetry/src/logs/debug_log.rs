@@ -82,6 +82,28 @@ fn default_file_filter() -> EnvFilter {
         )
 }
 
+/// Distinct `FormatFields` newtype for [`build_file_layer`] so its span-field cache
+/// (`FormattedFields<PlainFileFields>`) never collides with another `fmt::Layer`'s
+/// `FormattedFields<DefaultFields>` on the same `Registry`.
+///
+/// Without a separate field-formatter type, an ANSI-enabled TUI/stderr `fmt::Layer`
+/// sharing the registry populates `FormattedFields<DefaultFields>` with `\x1b[3m`/`\x1b[0m`
+/// escapes that leak into file logs despite `.with_ansi(false)`, and both layers'
+/// `on_record` hooks append into the same buffer—duplicating dynamically recorded
+/// span fields (e.g. `prompt_length=88 prompt_length=88`).
+#[derive(Debug, Default, Clone, Copy)]
+struct PlainFileFields;
+
+impl<'writer> tracing_subscriber::fmt::FormatFields<'writer> for PlainFileFields {
+    fn format_fields<R: tracing_subscriber::field::RecordFields>(
+        &self,
+        writer: tracing_subscriber::fmt::format::Writer<'writer>,
+        fields: R,
+    ) -> std::fmt::Result {
+        tracing_subscriber::fmt::format::DefaultFields::new().format_fields(writer, fields)
+    }
+}
+
 // Open `path` as a non-blocking flat `fmt` layer with `filter`; ansi off, target on.
 fn build_file_layer<S>(path: &Path, filter: EnvFilter) -> std::io::Result<impl Layer<S>>
 where
@@ -89,6 +111,7 @@ where
 {
     let non_blocking = crate::appender::non_blocking_file_writer(path)?;
     let fmt_layer = tracing_subscriber::fmt::layer()
+        .fmt_fields(PlainFileFields)
         .with_target(true)
         .with_ansi(false)
         .with_writer(non_blocking)
@@ -922,6 +945,56 @@ mod tests {
         prune_old_logs(
             Path::new("/no/such/grok/debug/dir"),
             std::time::Duration::from_secs(1),
+        );
+    }
+
+    #[test]
+    fn file_layer_sharing_registry_with_ansi_layer_emits_no_ansi_and_no_duplicate_recorded_fields()
+    {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let _lock = flush_test_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("debug.log");
+
+        // Stack an ANSI-enabled fmt layer (like TUI / stderr) ahead of the single-file debug layer
+        // on the same Registry, then record an initially-Empty span field like `prompt_length`.
+        let ansi_layer = tracing_subscriber::fmt::layer()
+            .with_target(true)
+            .with_ansi(true)
+            .with_writer(std::io::sink)
+            .with_filter(EnvFilter::new("info,xai_grok_shell=debug"));
+        let file_layer = build_file_layer(&path, firehose_filter()).unwrap();
+        let subscriber = tracing_subscriber::registry()
+            .with(ansi_layer)
+            .with(file_layer);
+
+        tracing::subscriber::with_default(subscriber, || {
+            let span = tracing::info_span!(
+                target: "xai_grok_shell",
+                "session.handle_prompt",
+                session_id = %"sess-clean",
+                prompt_length = tracing::field::Empty,
+            );
+            let _entered = span.enter();
+            tracing::Span::current().record("prompt_length", 88i64);
+            tracing::info!(target: "xai_grok_shell", "turn started");
+        });
+        crate::appender::flush_file_log_guards();
+
+        let contents = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            contents.contains("turn started"),
+            "expected event in debug log: {contents:?}"
+        );
+        assert!(
+            !contents.contains('\x1b'),
+            "debug log file must not contain raw ANSI escapes: {contents:?}"
+        );
+        assert_eq!(
+            contents.matches("prompt_length=88").count(),
+            1,
+            "recorded span field must appear exactly once, not duplicated: {contents:?}"
         );
     }
 }

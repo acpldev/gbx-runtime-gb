@@ -16,6 +16,8 @@ mod session_merge;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime};
 
 use agent_client_protocol as acp;
 use indexmap::IndexMap;
@@ -256,8 +258,116 @@ pub fn load_mcp_servers_with_oauth(
     (acp_servers, oauth_configs)
 }
 
-fn merge_file_mcp_server_configs(sources: &McpServerSources) -> IndexMap<String, McpServerConfig> {
-    let mut servers = config_toml::load_all_mcp_configs(&sources.project_configs);
+/// Short TTL for coalescing back-to-back identical JSON MCP config scans during startup
+/// (e.g. embedded shell `initialize` and pager `CreateSession` running ~60ms apart).
+/// Still validated against every source file's `(dev, ino, len, mtime, ctime)` metadata so
+/// file creation, deletion, or edits invalidate immediately.
+const JSON_MCP_SCAN_CACHE_TTL: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        Some(FileStamp {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            ctime: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        Some(FileStamp {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct JsonMcpScanKey {
+    cwd: PathBuf,
+    home: Option<PathBuf>,
+    compat: CompatConfig,
+    claude_import: ClaudeImport,
+    mcp_json_files: Vec<PathBuf>,
+    file_stamps: Vec<Option<FileStamp>>,
+}
+
+struct JsonMcpScanCacheEntry {
+    key: JsonMcpScanKey,
+    cached_at: Instant,
+    servers: IndexMap<String, McpServerConfig>,
+}
+
+static JSON_MCP_SCAN_CACHE: Mutex<Option<JsonMcpScanCacheEntry>> = Mutex::new(None);
+
+#[cfg(test)]
+static JSON_MCP_DISK_SCAN_COUNT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+fn build_json_mcp_scan_key(sources: &McpServerSources) -> JsonMcpScanKey {
+    let home = xai_dirs::home_dir();
+    let mut file_stamps = Vec::with_capacity(3 + sources.mcp_json_files.len());
+    file_stamps.push(
+        home.as_deref()
+            .and_then(|h| file_stamp(&h.join(".claude.json"))),
+    );
+    file_stamps.push(file_stamp(&sources.cwd.join(".cursor").join("mcp.json")));
+    file_stamps.push(
+        home.as_deref()
+            .and_then(|h| file_stamp(&h.join(".cursor").join("mcp.json"))),
+    );
+    for path in &sources.mcp_json_files {
+        file_stamps.push(file_stamp(path));
+    }
+    JsonMcpScanKey {
+        cwd: sources.cwd.clone(),
+        home,
+        compat: sources.compat,
+        claude_import: sources.claude_import,
+        mcp_json_files: sources.mcp_json_files.clone(),
+        file_stamps,
+    }
+}
+
+fn load_json_mcp_server_configs_cached(
+    sources: &McpServerSources,
+) -> IndexMap<String, McpServerConfig> {
+    let key = build_json_mcp_scan_key(sources);
+    if let Ok(guard) = JSON_MCP_SCAN_CACHE.lock()
+        && let Some(entry) = guard.as_ref()
+        && entry.cached_at.elapsed() < JSON_MCP_SCAN_CACHE_TTL
+        && entry.key == key
+    {
+        tracing::debug!(
+            count = entry.servers.len(),
+            "Reusing cached JSON MCP server scan"
+        );
+        return entry.servers.clone();
+    }
+
+    #[cfg(test)]
+    JSON_MCP_DISK_SCAN_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+
+    let mut json_servers = IndexMap::new();
 
     let claude_servers = json_config::load_claude_json_mcp_servers_as_configs(
         &sources.cwd,
@@ -269,7 +379,7 @@ fn merge_file_mcp_server_configs(sources: &McpServerSources) -> IndexMap<String,
         "Loaded MCP servers from ~/.claude.json"
     );
     for (name, config) in claude_servers {
-        servers.entry(name).or_insert(config);
+        json_servers.entry(name).or_insert(config);
     }
 
     let cursor_servers =
@@ -279,7 +389,7 @@ fn merge_file_mcp_server_configs(sources: &McpServerSources) -> IndexMap<String,
         "Loaded Cursor MCP servers from ~/.cursor/mcp.json"
     );
     for (name, config) in cursor_servers {
-        servers.entry(name).or_insert(config);
+        json_servers.entry(name).or_insert(config);
     }
 
     let mcp_json_servers = json_config::load_mcp_json_servers_as_configs(
@@ -291,9 +401,25 @@ fn merge_file_mcp_server_configs(sources: &McpServerSources) -> IndexMap<String,
         "Loaded .mcp.json MCP servers"
     );
     for (name, config) in mcp_json_servers {
-        servers.entry(name).or_insert(config);
+        json_servers.entry(name).or_insert(config);
     }
 
+    if let Ok(mut guard) = JSON_MCP_SCAN_CACHE.lock() {
+        *guard = Some(JsonMcpScanCacheEntry {
+            key,
+            cached_at: Instant::now(),
+            servers: json_servers.clone(),
+        });
+    }
+
+    json_servers
+}
+
+fn merge_file_mcp_server_configs(sources: &McpServerSources) -> IndexMap<String, McpServerConfig> {
+    let mut servers = config_toml::load_all_mcp_configs(&sources.project_configs);
+    for (name, config) in load_json_mcp_server_configs_cached(sources) {
+        servers.entry(name).or_insert(config);
+    }
     servers
 }
 
