@@ -39,7 +39,7 @@ pub const MCP_MAX_OUTPUT_BYTES: usize = 20_000;
 pub const ENV_MAX_MCP_OUTPUT_BYTES: &str = "MAX_MCP_OUTPUT_BYTES";
 
 /// Grok-native env override for the MCP inline output cap (bytes).
-pub const ENV_GROK_MAX_MCP_OUTPUT_BYTES: &str = "GROK_MAX_MCP_OUTPUT_BYTES";
+pub const ENV_GROK_MAX_MCP_OUTPUT_BYTES: &str = "GBX_GROK_MAX_MCP_OUTPUT_BYTES";
 
 /// Process-wide effective limit. `0` = host has not seeded; fall through to
 /// env / default. The shell writes the *fully resolved* stack here so free-

@@ -148,7 +148,7 @@ pub(crate) struct ScrollLogRecorder {
 impl ScrollLogRecorder {
     /// Build from `GROK_SCROLL_LOG` (the module docs describe the accepted values); `None` when unset or `0`.
     pub(crate) fn from_env_at(base: Instant) -> Option<Self> {
-        let raw = std::env::var("GROK_SCROLL_LOG").ok()?;
+        let raw = std::env::var("GBX_GROK_SCROLL_LOG").ok()?;
         let value = raw.trim();
         if value == "0" {
             return None;

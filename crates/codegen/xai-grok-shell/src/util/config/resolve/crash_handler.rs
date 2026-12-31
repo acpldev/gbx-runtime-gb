@@ -2,7 +2,7 @@ use crate::util::config::RemoteSettings;
 use toml::Value as TomlValue;
 
 /// Env override for the full crash-handler install gate.
-pub(crate) const ENV_CRASH_HANDLER: &str = "GROK_CRASH_HANDLER";
+pub(crate) const ENV_CRASH_HANDLER: &str = "GBX_GROK_CRASH_HANDLER";
 
 fn crash_handler_from_toml(v: Option<&TomlValue>) -> Option<bool> {
     v?.get("diagnostics")?.get("crash_handler")?.as_bool()

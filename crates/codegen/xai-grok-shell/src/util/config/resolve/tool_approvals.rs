@@ -2,7 +2,7 @@ use crate::util::config::RemoteSettings;
 use toml::Value as TomlValue;
 
 /// Env override for the **remember tool approvals** permission-panel gate.
-pub(crate) const ENV_REMEMBER_TOOL_APPROVALS: &str = "GROK_REMEMBER_TOOL_APPROVALS";
+pub(crate) const ENV_REMEMBER_TOOL_APPROVALS: &str = "GBX_GROK_REMEMBER_TOOL_APPROVALS";
 
 /// Shared with the pager settings modal so the displayed default cannot drift from the resolver.
 pub const DEFAULT_REMEMBER_TOOL_APPROVALS: bool = true;

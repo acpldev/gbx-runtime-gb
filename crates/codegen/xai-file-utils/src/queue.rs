@@ -531,7 +531,7 @@ impl UploadQueue {
         if let Err(e) = std::fs::create_dir_all(&queue_dir) {
             tracing::warn!(error = %e, "Failed to create upload queue dir");
         }
-        if let Some(raw_secs) = std::env::var("GROK_UPLOAD_QUEUE_AUTH_PROBE_SECS")
+        if let Some(raw_secs) = std::env::var("GBX_GROK_UPLOAD_QUEUE_AUTH_PROBE_SECS")
             .ok()
             .and_then(|s| s.parse::<u64>().ok())
         {
@@ -547,7 +547,7 @@ impl UploadQueue {
                 }
             }
         }
-        let max_queue_bytes = std::env::var("GROK_UPLOAD_QUEUE_MAX_BYTES")
+        let max_queue_bytes = std::env::var("GBX_GROK_UPLOAD_QUEUE_MAX_BYTES")
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(DEFAULT_MAX_QUEUE_BYTES);

@@ -495,17 +495,17 @@ fn parse_grok_installer(value: &str) -> Option<&'static str> {
 }
 
 fn env_installer() -> Option<&'static str> {
-    if let Ok(v) = std::env::var("GROK_INSTALLER") {
+    if let Ok(v) = std::env::var("GBX_GROK_INSTALLER") {
         let installer = parse_grok_installer(&v);
         if installer.is_none() {
             tracing::debug!(value = %v, "unrecognized GROK_INSTALLER disables env installer hints");
         }
         return installer;
     }
-    if std::env::var_os("GROK_MANAGED_BY_NPM").is_some() {
+    if std::env::var_os("GBX_GROK_MANAGED_BY_NPM").is_some() {
         return Some("npm");
     }
-    if std::env::var_os("GROK_MANAGED_BY_INTERNAL").is_some() {
+    if std::env::var_os("GBX_GROK_MANAGED_BY_INTERNAL").is_some() {
         return Some("internal");
     }
     if std::env::var_os("npm_config_user_agent").is_some() {
@@ -516,7 +516,7 @@ fn env_installer() -> Option<&'static str> {
 
 pub async fn get_installer() -> Option<&'static str> {
     // Only an explicit override outranks the WinGet location; npm hints and stale config do not.
-    if let Some(explicit) = std::env::var("GROK_INSTALLER")
+    if let Some(explicit) = std::env::var("GBX_GROK_INSTALLER")
         .ok()
         .as_deref()
         .and_then(parse_grok_installer)
@@ -875,7 +875,7 @@ async fn run_update_subcommand(
     // None at the startup spawns: they run before the settings prefetch, when this process knows no more than the child
     // Waiting would let telemetry delay an update
     if let Some(mode) = xai_grok_telemetry::client::current_mode() {
-        cmd.env("GROK_TELEMETRY_ENABLED", mode.to_string());
+        cmd.env("GBX_GROK_TELEMETRY_ENABLED", mode.to_string());
     }
     match run_mode {
         UpdateRunMode::Blocking => {
@@ -928,7 +928,7 @@ pub fn restart_grok() -> Result<()> {
         cmd.arg(arg);
     }
     cmd.env_clear();
-    cmd.envs(std::env::vars_os().filter(|(k, _)| k != "GROK_AUTO_UPDATE"));
+    cmd.envs(std::env::vars_os().filter(|(k, _)| k != "GBX_GROK_AUTO_UPDATE"));
     eprintln!("Restarting Grok...");
 
     // Use exec on Unix to replace the current process, avoiding stdio issues when the parent exits
@@ -2770,7 +2770,7 @@ pub async fn run_update(
     refresh_deployment_config().await;
     eprintln!("  ✓ grok v{} installed successfully!", target_version);
 
-    if !force && std::env::var_os("GROK_AUTO_UPDATE").is_none() {
+    if !force && std::env::var_os("GBX_GROK_AUTO_UPDATE").is_none() {
         eprintln!("  Please restart Grok.");
     }
     Ok(Some(target_version.to_string()))

@@ -28,7 +28,7 @@ pub fn detect_windows_shell() -> &'static WindowsShell {
 
     CACHED.get_or_init(|| {
         // Explicit override via GROK_SHELL.
-        if let Ok(val) = std::env::var("GROK_SHELL") {
+        if let Ok(val) = std::env::var("GBX_GROK_SHELL") {
             match val.trim().to_ascii_lowercase().as_str() {
                 "pwsh" => {
                     tracing::info!("Windows shell (GROK_SHELL override): pwsh");
@@ -366,7 +366,7 @@ fn resolve_unix_shell_path(kind: UnixShellKind) -> String {
     let matches_kind = |p: &std::path::Path| p.file_name().and_then(|n| n.to_str()) == Some(name);
 
     // 1) Explicit override via $GROK_SHELL.
-    if let Ok(s) = std::env::var("GROK_SHELL") {
+    if let Ok(s) = std::env::var("GBX_GROK_SHELL") {
         let p = std::path::PathBuf::from(&s);
         if matches_kind(&p) && is_executable(&p) {
             return s;

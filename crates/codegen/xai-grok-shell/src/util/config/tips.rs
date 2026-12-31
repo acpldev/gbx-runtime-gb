@@ -70,7 +70,7 @@ pub fn resolve_tips(
     }
 
     #[cfg(debug_assertions)]
-    if let Ok(raw) = std::env::var("GROK_TIPS_OVERRIDE") {
+    if let Ok(raw) = std::env::var("GBX_GROK_TIPS_OVERRIDE") {
         return raw.split('|').map(str::to_string).collect();
     }
 
@@ -115,7 +115,7 @@ fn parse_slash_command_tags_json(raw: Option<&str>) -> std::collections::HashMap
 }
 
 fn slash_command_tags_from_env() -> std::collections::HashMap<String, String> {
-    parse_slash_command_tags_json(std::env::var("GROK_SLASH_COMMAND_TAGS").ok().as_deref())
+    parse_slash_command_tags_json(std::env::var("GBX_GROK_SLASH_COMMAND_TAGS").ok().as_deref())
 }
 
 /// Remote is the base, local `[slash_command_tags]` overrides it, and env wins.

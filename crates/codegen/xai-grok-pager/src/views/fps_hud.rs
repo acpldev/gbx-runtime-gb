@@ -53,7 +53,7 @@ impl Default for FpsHud {
 }
 impl FpsHud {
     pub fn new() -> Self {
-        Self::with_env(std::env::var("GROK_FPS").ok())
+        Self::with_env(std::env::var("GBX_GROK_FPS").ok())
     }
     /// `env` is the raw `GROK_FPS` value; the truthiness rule (nonempty and not `"0"`) matches `FrameMetrics` and `GROK_SCROLL_DEBUG`.
     fn with_env(env: Option<String>) -> Self {

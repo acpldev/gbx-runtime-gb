@@ -426,7 +426,7 @@ thread_local! {
 pub fn load_scroll_speed() -> u8 {
     SCROLL_SPEED_LOADED.with(|loaded| {
         if !loaded.get() {
-            let from_env = std::env::var("GROK_SCROLL_SPEED")
+            let from_env = std::env::var("GBX_GROK_SCROLL_SPEED")
                 .ok()
                 .and_then(|v| v.parse::<u8>().ok());
             let raw = from_env.unwrap_or_else(|| {
@@ -455,7 +455,7 @@ thread_local! {
 pub fn load_scroll_mode() -> ScrollMode {
     SCROLL_MODE_LOADED.with(|loaded| {
         if !loaded.get() {
-            let from_env = std::env::var("GROK_SCROLL_MODE")
+            let from_env = std::env::var("GBX_GROK_SCROLL_MODE")
                 .ok()
                 .and_then(|v| ScrollMode::from_canonical(v.trim()));
             let value = from_env.unwrap_or_else(|| {
@@ -487,13 +487,14 @@ thread_local! {
 pub fn load_invert_scroll() -> bool {
     INVERT_SCROLL_LOADED.with(|loaded| {
         if !loaded.get() {
-            let from_env = std::env::var("GROK_INVERT_SCROLL")
-                .ok()
-                .and_then(|v| match v.trim() {
-                    "1" | "true" => Some(true),
-                    "0" | "false" => Some(false),
-                    _ => None,
-                });
+            let from_env =
+                std::env::var("GBX_GROK_INVERT_SCROLL")
+                    .ok()
+                    .and_then(|v| match v.trim() {
+                        "1" | "true" => Some(true),
+                        "0" | "false" => Some(false),
+                        _ => None,
+                    });
             let value = from_env.unwrap_or_else(|| {
                 load_bool_from_effective_config("invert_scroll", INVERT_SCROLL_DEFAULT)
             });
@@ -521,7 +522,7 @@ thread_local! {
 pub fn load_scroll_lines() -> Option<u8> {
     SCROLL_LINES_LOADED.with(|loaded| {
         if !loaded.get() {
-            let from_env = std::env::var("GROK_SCROLL_LINES")
+            let from_env = std::env::var("GBX_GROK_SCROLL_LINES")
                 .ok()
                 .and_then(|v| v.trim().parse::<u8>().ok());
             let raw = from_env.unwrap_or_else(|| {

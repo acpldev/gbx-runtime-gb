@@ -24,7 +24,7 @@ static SHARED_HTTP1: OnceLock<reqwest::Client> = OnceLock::new();
 fn sharing_disabled() -> bool {
     static DISABLED: OnceLock<bool> = OnceLock::new();
     *DISABLED.get_or_init(|| {
-        let disabled = match std::env::var("GROK_SAMPLER_SHARED_CLIENT") {
+        let disabled = match std::env::var("GBX_GROK_SAMPLER_SHARED_CLIENT") {
             Ok(v) => v == "0" || v.eq_ignore_ascii_case("false"),
             Err(_) => false,
         };
@@ -79,7 +79,7 @@ pub(crate) fn pooled_client() -> PooledClient {
 pub(crate) fn pool_idle_timeout() -> Duration {
     static SECS: OnceLock<u64> = OnceLock::new();
     Duration::from_secs(*SECS.get_or_init(|| {
-        std::env::var("GROK_POOL_IDLE_TIMEOUT_SECS")
+        std::env::var("GBX_GROK_POOL_IDLE_TIMEOUT_SECS")
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(90)
@@ -99,11 +99,11 @@ fn build_http_client() -> Result<reqwest::Client, reqwest::Error> {
 }
 
 fn configure_http2(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
-    let pool_max_idle: usize = std::env::var("GROK_POOL_MAX_IDLE")
+    let pool_max_idle: usize = std::env::var("GBX_GROK_POOL_MAX_IDLE")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(2);
-    let connect_timeout_secs: u64 = std::env::var("GROK_CONNECT_TIMEOUT_SECS")
+    let connect_timeout_secs: u64 = std::env::var("GBX_GROK_CONNECT_TIMEOUT_SECS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(10);
@@ -125,7 +125,7 @@ fn build_http_client_http1() -> Result<reqwest::Client, reqwest::Error> {
 }
 
 fn configure_http1(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
-    let connect_timeout_secs: u64 = std::env::var("GROK_CONNECT_TIMEOUT_SECS")
+    let connect_timeout_secs: u64 = std::env::var("GBX_GROK_CONNECT_TIMEOUT_SECS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(10);

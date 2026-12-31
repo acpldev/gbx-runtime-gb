@@ -346,16 +346,16 @@ async fn mint_provider_token(
         // Reaps the direct child if the future is dropped; `run_capped` additionally kills the whole process group on timeout
         .kill_on_drop(true);
     if mark_expired {
-        cmd.env("GROK_AUTH_EXPIRED", "1");
+        cmd.env("GBX_GROK_AUTH_EXPIRED", "1");
     }
     // Like a git credential helper, the command gets the last stored credential back so it can refresh instead of re-authenticating
     if let Some(prev) = previous {
-        cmd.env("GROK_AUTH_PROVIDER_ACCESS_TOKEN", &prev.token);
+        cmd.env("GBX_GROK_AUTH_PROVIDER_ACCESS_TOKEN", &prev.token);
         if let Some(refresh) = &prev.refresh_token {
-            cmd.env("GROK_AUTH_PROVIDER_REFRESH_TOKEN", refresh);
+            cmd.env("GBX_GROK_AUTH_PROVIDER_REFRESH_TOKEN", refresh);
         }
         if let Some(expires_at) = prev.expires_at {
-            cmd.env("GROK_AUTH_PROVIDER_EXPIRES_AT", expires_at.to_rfc3339());
+            cmd.env("GBX_GROK_AUTH_PROVIDER_EXPIRES_AT", expires_at.to_rfc3339());
         }
     }
     xai_grok_tools::util::detach_command(&mut cmd);

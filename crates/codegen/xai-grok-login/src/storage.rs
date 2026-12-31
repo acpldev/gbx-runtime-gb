@@ -52,7 +52,7 @@ fn resolve_auth_json_path(grok_auth_path: Option<OsString>, grok_home: &Path) ->
 }
 
 pub fn auth_json_path(grok_home: &Path) -> PathBuf {
-    resolve_auth_json_path(std::env::var_os("GROK_AUTH_PATH"), grok_home)
+    resolve_auth_json_path(std::env::var_os("GBX_GROK_AUTH_PATH"), grok_home)
 }
 
 pub fn read_auth_json(auth_file: &Path) -> std::io::Result<AuthStore> {

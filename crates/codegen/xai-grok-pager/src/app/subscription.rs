@@ -55,7 +55,7 @@ impl AppView {
     /// Effective watch cadence; `None` means disabled.
     /// Precedence: env override (`0` disables), server override (`0` disables, floor-clamped), default.
     pub fn subscription_watch_interval(&self) -> Option<std::time::Duration> {
-        if let Ok(v) = std::env::var("GROK_SUBSCRIPTION_WATCH_INTERVAL_SECS")
+        if let Ok(v) = std::env::var("GBX_GROK_SUBSCRIPTION_WATCH_INTERVAL_SECS")
             && let Ok(secs) = v.trim().parse::<u64>()
         {
             return match secs {

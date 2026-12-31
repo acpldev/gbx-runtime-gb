@@ -30,7 +30,7 @@ use xai_grok_shell::config::watcher::SkillsFileWatcher;
 const DEFAULT_WORKTREE_DIRS: usize = 6_000;
 
 fn worktree_dir_count() -> usize {
-    std::env::var("GROK_SKILLS_WATCHER_BENCH_DIRS")
+    std::env::var("GBX_GROK_SKILLS_WATCHER_BENCH_DIRS")
         .ok()
         .and_then(|v| v.parse().ok())
         .filter(|&n| n > 0)

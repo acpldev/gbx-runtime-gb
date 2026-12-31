@@ -379,13 +379,13 @@ pub(crate) fn record_purge(
 /// Env: disable with `GROK_MEMTRACE=0|false|off`.
 fn enabled_by_env() -> bool {
     !matches!(
-        std::env::var("GROK_MEMTRACE").ok().as_deref(),
+        std::env::var("GBX_GROK_MEMTRACE").ok().as_deref(),
         Some("0") | Some("false") | Some("off")
     )
 }
 
 fn interval_from_env() -> Duration {
-    let secs = std::env::var("GROK_MEMTRACE_INTERVAL_SECS")
+    let secs = std::env::var("GBX_GROK_MEMTRACE_INTERVAL_SECS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(30);
@@ -396,7 +396,7 @@ fn interval_from_env() -> Duration {
 }
 
 fn first_threshold_from_env() -> u64 {
-    std::env::var("GROK_MEMTRACE_THRESHOLD_MB")
+    std::env::var("GBX_GROK_MEMTRACE_THRESHOLD_MB")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(1024)

@@ -129,7 +129,7 @@ pub async fn run_command_hook(
         }
     };
 
-    let debug_payloads = std::env::var("GROK_HOOK_DEBUG").is_ok_and(|v| v == "1");
+    let debug_payloads = std::env::var("GBX_GROK_HOOK_DEBUG").is_ok_and(|v| v == "1");
     if debug_payloads {
         tracing::trace!(
             hook_name = %spec.name,
@@ -218,10 +218,10 @@ pub async fn run_command_hook(
         .current_dir(ctx.workspace_root)
         // SECURITY: extra_env is applied before the GROK_* identity vars so a hook cannot spoof them.
         .envs(&spec.extra_env)
-        .env("GROK_HOOK_EVENT", envelope.hook_event_name.to_string())
-        .env("GROK_HOOK_NAME", &spec.name)
-        .env("GROK_SESSION_ID", ctx.session_id)
-        .env("GROK_WORKSPACE_ROOT", env_root.as_ref())
+        .env("GBX_GROK_HOOK_EVENT", envelope.hook_event_name.to_string())
+        .env("GBX_GROK_HOOK_NAME", &spec.name)
+        .env("GBX_GROK_SESSION_ID", ctx.session_id)
+        .env("GBX_GROK_WORKSPACE_ROOT", env_root.as_ref())
         .env("CLAUDE_PROJECT_DIR", env_root.as_ref())
         .kill_on_drop(true)
         .spawn()

@@ -162,7 +162,7 @@ pub fn is_expired_at(a: &RemoteAnnouncement, now: DateTime<Utc>) -> bool {
 pub fn resolve_startup(
     remote_announcements: Option<Vec<RemoteAnnouncement>>,
 ) -> Option<Vec<RemoteAnnouncement>> {
-    if let Ok(raw) = std::env::var("GROK_ANNOUNCEMENTS_OVERRIDE") {
+    if let Ok(raw) = std::env::var("GBX_GROK_ANNOUNCEMENTS_OVERRIDE") {
         match serde_json::from_str::<Vec<RemoteAnnouncement>>(&raw) {
             Ok(list) => return Some(list),
             Err(e) => {
@@ -239,7 +239,7 @@ mod tests {
     fn resolve_startup_env_override() {
         // SAFETY: test-only, no concurrent access expected
         unsafe {
-            std::env::set_var("GROK_ANNOUNCEMENTS_OVERRIDE", r#"[{"id":"test"}]"#);
+            std::env::set_var("GBX_GROK_ANNOUNCEMENTS_OVERRIDE", r#"[{"id":"test"}]"#);
         }
         let result = resolve_startup(None);
         assert!(result.is_some());
@@ -249,7 +249,7 @@ mod tests {
         );
         // SAFETY: test-only
         unsafe {
-            std::env::remove_var("GROK_ANNOUNCEMENTS_OVERRIDE");
+            std::env::remove_var("GBX_GROK_ANNOUNCEMENTS_OVERRIDE");
         }
     }
 

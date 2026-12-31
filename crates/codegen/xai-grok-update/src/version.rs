@@ -35,7 +35,7 @@ pub(crate) fn cli_base_urls() -> Vec<String> {
 
 /// `GROK_CLI_BASE_URL` when it names a loopback base.
 pub(crate) fn loopback_base_override() -> Option<String> {
-    let base = std::env::var("GROK_CLI_BASE_URL").ok()?;
+    let base = std::env::var("GBX_GROK_CLI_BASE_URL").ok()?;
     let base = base.trim();
     if is_loopback_base(base) {
         return Some(base.to_owned());

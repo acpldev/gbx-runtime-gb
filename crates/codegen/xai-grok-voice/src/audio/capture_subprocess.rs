@@ -25,7 +25,7 @@ use super::protocol;
 use crate::error::VoiceError;
 
 /// Env escape hatch: `GROK_VOICE_CAPTURE=inprocess` forces the legacy in-process cpal backend (accepting its permanent footprint cost).
-const CAPTURE_BACKEND_ENV: &str = "GROK_VOICE_CAPTURE";
+const CAPTURE_BACKEND_ENV: &str = "GBX_GROK_VOICE_CAPTURE";
 
 /// How long to wait for the helper's status header.
 /// Device open takes hundreds of ms; exec of the (usually page-cached) binary adds tens more.

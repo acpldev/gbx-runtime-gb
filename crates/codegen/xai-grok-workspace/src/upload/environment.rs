@@ -141,7 +141,7 @@ impl WorkspaceEnvironment {
             identity,
             server_id,
             sandbox_id,
-            std::env::var("GROK_SANDBOX_PROFILE").ok(),
+            std::env::var("GBX_GROK_SANDBOX_PROFILE").ok(),
             xai_grok_sandbox::is_inside_bwrap(),
             std::env::var("HOSTNAME").ok().filter(|h| !h.is_empty()),
             repo_root,

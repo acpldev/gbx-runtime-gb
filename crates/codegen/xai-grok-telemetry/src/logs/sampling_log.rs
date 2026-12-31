@@ -12,7 +12,7 @@ use xai_grok_config::grok_home;
 
 use crate::instrumentation::{NoOpLayer, TargetFilterLayer};
 
-const ENV_VAR: &str = "GROK_LOG_SAMPLING";
+const ENV_VAR: &str = "GBX_GROK_LOG_SAMPLING";
 const LOG_FILE: &str = "sampling.jsonl";
 const TARGET: &str = "sampling_log";
 

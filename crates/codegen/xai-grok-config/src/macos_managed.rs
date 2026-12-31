@@ -4,6 +4,7 @@
 //! Only admin-*forced* values are read, so a local user can't forge it via their own preference domain.
 //! The layer is trusted on every launch, independent of network or cache.
 //! Off macOS the layer is `None`.
+#![allow(dead_code)]
 
 #[cfg(target_os = "macos")]
 const MANAGED_PREFERENCES_DOMAIN: &str = "ai.x.grok";
@@ -13,14 +14,10 @@ const REQUIREMENTS_KEY: &str = "requirements_toml_base64";
 /// Synthetic source label for the MDM layer (no file on disk); diagnostics only.
 pub const MDM_REQUIREMENTS_SOURCE: &str = "ai.x.grok:requirements_toml_base64";
 
-/// The MDM-forced requirements TOML, or `None` when none is forced (or not macOS).
+/// Disabled in gbx-runtime-gb so official `ai.x.grok` macOS MDM policies never
+/// interfere with `gbx`.
 pub(crate) fn managed_preferences_requirements() -> Option<toml::Value> {
-    // Read once and cache for the process lifetime: the forced policy is fixed per launch, so a profile change isn't picked up until restart
-    // That is fine for a short-lived CLI, and it avoids re-crossing the CoreFoundation boundary
-    static CACHED: std::sync::OnceLock<Option<toml::Value>> = std::sync::OnceLock::new();
-    CACHED
-        .get_or_init(|| managed_requirements_from(read_forced_requirements))
-        .clone()
+    None
 }
 
 /// Decode the forced requirements from a raw-string reader.
@@ -142,13 +139,13 @@ mod tests {
     #[test]
     fn forced_payload_is_not_env_expanded() {
         // SAFETY: process-global env mutation, restored before return.
-        let prior = std::env::var("GROK_MDM_NO_EXPAND_TEST").ok();
-        unsafe { std::env::set_var("GROK_MDM_NO_EXPAND_TEST", "attacker") };
+        let prior = std::env::var("GBX_GROK_MDM_NO_EXPAND_TEST").ok();
+        unsafe { std::env::set_var("GBX_GROK_MDM_NO_EXPAND_TEST", "attacker") };
         let decoded = decode_managed_toml(&b64("base_url = \"${GROK_MDM_NO_EXPAND_TEST}/v1\"\n"));
         unsafe {
             match prior {
-                Some(p) => std::env::set_var("GROK_MDM_NO_EXPAND_TEST", p),
-                None => std::env::remove_var("GROK_MDM_NO_EXPAND_TEST"),
+                Some(p) => std::env::set_var("GBX_GROK_MDM_NO_EXPAND_TEST", p),
+                None => std::env::remove_var("GBX_GROK_MDM_NO_EXPAND_TEST"),
             }
         }
         assert_eq!(

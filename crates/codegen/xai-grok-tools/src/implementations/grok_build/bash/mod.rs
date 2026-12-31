@@ -904,7 +904,7 @@ const BACKGROUND_TIMEOUT: Duration = Duration::from_secs(86400); // 24 hours
 const MAX_FOREGROUND_BLOCK: Duration = Duration::from_secs(300); // 5 minutes
 
 fn max_foreground_block() -> Duration {
-    std::env::var("GROK_MAX_FOREGROUND_BLOCK_MS")
+    std::env::var("GBX_GROK_MAX_FOREGROUND_BLOCK_MS")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .map(Duration::from_millis)

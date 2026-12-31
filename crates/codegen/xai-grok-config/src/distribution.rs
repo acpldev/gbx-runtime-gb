@@ -43,9 +43,20 @@ impl Distribution {
         }
         Self { withheld }
     }
+    /// Custom gbx-runtime-gb distribution: withholds all xAI-proprietary cloud
+    /// telemetry, crash reporting, remote settings/announcements, xAI account
+    /// login, remote control relay, and xAI voice STT.
+    pub const GBX: Self = Self::withholding(&[
+        Capability::Telemetry,
+        Capability::ErrorReporting,
+        Capability::RemoteFetch,
+        Capability::AccountLogin,
+        Capability::RemoteControl,
+        Capability::Voice,
+    ]);
     /// This build's distribution.
     pub const fn current() -> Self {
-        Self::STOCK
+        Self::GBX
     }
     pub const fn allows(self, capability: Capability) -> bool {
         self.withheld & capability.bit() == 0

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-pub const ENV_FILE_ACCELERATION_ROUTES: &str = "GROK_FILE_ACCELERATION_ROUTES";
+pub const ENV_FILE_ACCELERATION_ROUTES: &str = "GBX_GROK_FILE_ACCELERATION_ROUTES";
 
 /// `[file_acceleration]` in config.toml.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

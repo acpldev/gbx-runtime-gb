@@ -7,10 +7,10 @@ use crate::loader::{
 };
 
 /// Inline config overlay: a JSON object.
-pub const GROK_CONFIG_ENV: &str = "GROK_CONFIG";
+pub const GROK_CONFIG_ENV: &str = "GBX_GROK_CONFIG";
 
 /// Path to an additional JSON or TOML config-overlay file (read by extension).
-pub const GROK_CONFIG_PATH_ENV: &str = "GROK_CONFIG_PATH";
+pub const GROK_CONFIG_PATH_ENV: &str = "GBX_GROK_CONFIG_PATH";
 
 /// Hard cap on a `GROK_CONFIG_PATH` overlay read.
 /// A huge file, or a special node like `/dev/zero`, must never stall or OOM the agent, so the read is bounded.

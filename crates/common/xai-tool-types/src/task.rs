@@ -778,7 +778,7 @@ pub const MAX_WAIT_BLOCK_MS_DEFAULT: u64 = 3_600_000;
 /// number the caller will actually wait for. Without that, a model believing the
 /// default asks for a wait its own client will abandon first.
 pub fn max_wait_block_ms() -> u64 {
-    std::env::var("GROK_MAX_WAIT_BLOCK_MS")
+    std::env::var("GBX_GROK_MAX_WAIT_BLOCK_MS")
         .ok()
         .and_then(|raw| raw.parse::<u64>().ok())
         .unwrap_or(MAX_WAIT_BLOCK_MS_DEFAULT)

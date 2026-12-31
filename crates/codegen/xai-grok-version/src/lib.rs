@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use semver::Version;
 
-pub const TEST_VERSION_ENV: &str = "GROK_TEST_VERSION";
+pub const TEST_VERSION_ENV: &str = "GBX_GROK_TEST_VERSION";
 
 pub const VERSION: &str = match option_env!("GROK_VERSION") {
     Some(v) => v,

@@ -114,7 +114,7 @@ pub fn resolve_contextual_hints(
 ) -> ResolvedContextualHints {
     use crate::agent::config::BoolFlag;
     let resolve_tip = |user: Option<bool>, feature_flag: Option<bool>| -> bool {
-        BoolFlag::env("GROK_CONTEXTUAL_HINTS")
+        BoolFlag::env("GBX_GROK_CONTEXTUAL_HINTS")
             .config(user)
             .feature_flag(feature_flag)
             .default(true)
@@ -193,7 +193,7 @@ mod tests {
         assert_eq!(resolved.new_session_worktree_mode, WorktreeHintMode::Always);
     }
 
-    const ENV_CONTEXTUAL_HINTS: &str = "GROK_CONTEXTUAL_HINTS";
+    const ENV_CONTEXTUAL_HINTS: &str = "GBX_GROK_CONTEXTUAL_HINTS";
 
     // `GROK_CONTEXTUAL_HINTS` is process-global
     // Serialize the tests reading it and force it unset so a developer's shell value can't make them flaky

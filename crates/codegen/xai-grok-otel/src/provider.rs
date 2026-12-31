@@ -25,7 +25,7 @@ pub type SessionMetricsGate = Arc<dyn Fn() -> bool + Send + Sync>;
 /// so this foundation crate holds no product-specific field policy.
 pub type SpanRedactor = Arc<dyn Fn(&mut [opentelemetry_sdk::trace::SpanData]) + Send + Sync>;
 
-const ENV_OTEL_FILTER: &str = "GROK_OTEL_FILTER";
+const ENV_OTEL_FILTER: &str = "GBX_GROK_OTEL_FILTER";
 const DEFAULT_OTEL_FILTER: &str = "info";
 
 pub fn build_otel_layer<S>(

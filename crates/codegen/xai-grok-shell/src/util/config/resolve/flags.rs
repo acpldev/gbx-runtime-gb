@@ -1,6 +1,6 @@
 //! Standalone flag resolvers with no `[toolset.*]` key.
 
-const ENV_UNCHARGED_401_PARK: &str = "GROK_UNCHARGED_401_PARK";
+const ENV_UNCHARGED_401_PARK: &str = "GBX_GROK_UNCHARGED_401_PARK";
 
 /// Credential-less-401 park kill switch: remote `uncharged_401_park` > default `true`;
 /// `GROK_UNCHARGED_401_PARK=0` forces off. Env (and any config/pin tier — hence not in

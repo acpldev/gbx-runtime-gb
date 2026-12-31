@@ -1635,10 +1635,10 @@ fn spawn_leader_subprocess(env_urls: &LeaderEnvUrls) -> Result<u32, ConnectionEr
         cmd.env(crate::leader::LEADER_SOCKET_ENV, socket);
     }
     for key in [
-        "GROK_DEBUG_LOG",
-        "GROK_HOOKS_LOG",
-        "GROK_LOG_SAMPLING",
-        "GROK_INSTRUMENTATION",
+        "GBX_GROK_DEBUG_LOG",
+        "GBX_GROK_HOOKS_LOG",
+        "GBX_GROK_LOG_SAMPLING",
+        "GBX_GROK_INSTRUMENTATION",
     ] {
         if let Some(v) = std::env::var_os(key) {
             cmd.env(key, v);
@@ -1657,7 +1657,7 @@ fn spawn_leader_subprocess(env_urls: &LeaderEnvUrls) -> Result<u32, ConnectionEr
             cmd.stderr(std::process::Stdio::null());
         }
     }
-    let leader_log = std::env::var("GROK_LEADER_LOG")
+    let leader_log = std::env::var("GBX_GROK_LEADER_LOG")
         .or_else(|_| std::env::var("RUST_LOG"))
         .unwrap_or_else(|_| LEADER_DEFAULT_LOG_DIRECTIVES.into());
     cmd.env("RUST_LOG", leader_log);

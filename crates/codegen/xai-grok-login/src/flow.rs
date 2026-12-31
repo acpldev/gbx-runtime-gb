@@ -80,7 +80,7 @@ fn resolve_device_flow(
     config: Option<bool>,
     remote: Option<bool>,
 ) -> xai_grok_config_types::Resolved<bool> {
-    xai_grok_config_types::BoolFlag::env("GROK_LOGIN_DEVICE_FLOW")
+    xai_grok_config_types::BoolFlag::env("GBX_GROK_LOGIN_DEVICE_FLOW")
         .cli(login_override.as_cli_bool())
         .config(config)
         .feature_flag(remote)

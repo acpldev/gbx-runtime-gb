@@ -1,7 +1,7 @@
 use crate::util::config::RemoteSettings;
 use toml::Value as TomlValue;
 
-pub(crate) const ENV_AUTO_PERMISSION_MODE: &str = "GROK_AUTO_PERMISSION_MODE";
+pub(crate) const ENV_AUTO_PERMISSION_MODE: &str = "GBX_GROK_AUTO_PERMISSION_MODE";
 
 const AUTO_MODE_CLASSIFY_TIMEOUT_MIN_MS: u64 = 1_000;
 const AUTO_MODE_CLASSIFY_TIMEOUT_DEFAULT_MS: u64 = 30_000;

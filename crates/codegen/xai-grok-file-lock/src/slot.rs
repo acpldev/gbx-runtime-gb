@@ -12,7 +12,7 @@ pub(crate) use stub::{SlotGuard, SlotHandle};
 pub(crate) use unix::{SlotGuard, SlotHandle};
 
 /// Environment variable naming an absolute directory that replaces the default slot directory.
-pub const SLOT_DIR_ENV: &str = "GROK_FILE_LOCK_SLOT_DIR";
+pub const SLOT_DIR_ENV: &str = "GBX_GROK_FILE_LOCK_SLOT_DIR";
 
 /// Outcome of taking the slot for one attempt.
 pub(crate) enum SlotAttempt {

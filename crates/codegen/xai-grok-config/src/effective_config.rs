@@ -123,7 +123,7 @@ pub struct CampaignEnv {
 impl CampaignEnv {
     pub fn from_process() -> CampaignEnv {
         CampaignEnv {
-            override_json: std::env::var("GROK_CAMPAIGNS_OVERRIDE").ok(),
+            override_json: std::env::var("GBX_GROK_CAMPAIGNS_OVERRIDE").ok(),
             is_kill_switch_set: crate::env_bool("GROK_CAMPAIGNS") == Some(false),
         }
     }

@@ -18,7 +18,7 @@ use crate::terminal::{MultiplexerKind, TerminalContext};
 
 /// Env var overriding where the copy backup file is written (supports `~`).
 /// Documented in `xai-grok-pager/docs/internal/22-environment-variables.md`.
-pub const GROK_COPY_FILE_ENV: &str = "GROK_COPY_FILE";
+pub const GROK_COPY_FILE_ENV: &str = "GBX_GROK_COPY_FILE";
 
 /// Cached result of the remote-session check (env vars don't change at runtime).
 fn is_remote() -> bool {
@@ -37,7 +37,7 @@ fn is_container_no_display() -> bool {
 pub fn osc52_sink_active() -> bool {
     static SINK: OnceLock<bool> = OnceLock::new();
     *SINK.get_or_init(|| {
-        std::env::var_os("GROK_OSC52_SINK").is_some()
+        std::env::var_os("GBX_GROK_OSC52_SINK").is_some()
             || std::env::var_os("LC_GROK_OSC52_SINK").is_some()
     })
 }
@@ -45,7 +45,7 @@ pub fn osc52_sink_active() -> bool {
 /// `GROK_CLIPBOARD_NO_OSC52` forces OSC 52 off everywhere, including Linux always-emit and the wrap sink. For hosts that paint OSC 52 as garbage.
 pub fn osc52_disabled() -> bool {
     static DISABLED: OnceLock<bool> = OnceLock::new();
-    *DISABLED.get_or_init(|| std::env::var_os("GROK_CLIPBOARD_NO_OSC52").is_some())
+    *DISABLED.get_or_init(|| std::env::var_os("GBX_GROK_CLIPBOARD_NO_OSC52").is_some())
 }
 
 /// Cached clipboard route resolved at first use from the terminal context.
@@ -2414,7 +2414,7 @@ mod tests {
     /// The `GROK_HOME`-override integration test in `xai-grok-pager` covers that further.
     #[test]
     fn display_copy_path_abbreviates_home() {
-        if std::env::var_os("GROK_HOME").is_none() {
+        if std::env::var_os("GBX_GROK_HOME").is_none() {
             let home = xai_dirs::home_dir().expect("home resolves in tests");
             assert_eq!(
                 display_copy_path(&home.join(".grok").join("last-copy.txt")),

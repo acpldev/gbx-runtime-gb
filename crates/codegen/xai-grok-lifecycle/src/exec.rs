@@ -37,12 +37,12 @@ const OUTPUT_DRAIN_GRACE: Duration = Duration::from_millis(50);
 
 const OUTPUT_CHUNK_BYTES: usize = 8 * 1024;
 
-pub(crate) const ENV_EVENT: &str = "GROK_LIFECYCLE_EVENT";
-pub(crate) const ENV_REASON: &str = "GROK_LIFECYCLE_REASON";
-pub(crate) const ENV_DISK: &str = "GROK_LIFECYCLE_DISK";
+pub(crate) const ENV_EVENT: &str = "GBX_GROK_LIFECYCLE_EVENT";
+pub(crate) const ENV_REASON: &str = "GBX_GROK_LIFECYCLE_REASON";
+pub(crate) const ENV_DISK: &str = "GBX_GROK_LIFECYCLE_DISK";
 /// Milliseconds from spawn until the handler is cut: its own `timeout_ms` or the rest of the trigger deadline,
 /// whichever is shorter.
-pub(crate) const ENV_DEADLINE_MS: &str = "GROK_LIFECYCLE_DEADLINE_MS";
+pub(crate) const ENV_DEADLINE_MS: &str = "GBX_GROK_LIFECYCLE_DEADLINE_MS";
 const EVENT_PRE_STOP: &str = "pre-stop";
 
 /// Shared per-trigger resources of the exec runner.

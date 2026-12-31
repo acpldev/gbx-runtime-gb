@@ -158,7 +158,7 @@ fn session_end_default_timeout_ms() -> u64 {
     static VALUE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *VALUE.get_or_init(|| {
         resolve_session_end_default(
-            std::env::var("GROK_SESSION_END_HOOKS_TIMEOUT_MS")
+            std::env::var("GBX_GROK_SESSION_END_HOOKS_TIMEOUT_MS")
                 .ok()
                 .as_deref(),
         )

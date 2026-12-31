@@ -61,7 +61,7 @@ const SUMMARY_BUDGET_RESERVE_TOKENS: u64 = 32_768;
 /// Override with `GROK_PREFIRE_LEAD_PERCENT`.
 const DEFAULT_PREFIRE_LEAD_PERCENT: u64 = 10;
 fn prefire_lead_percent() -> u64 {
-    std::env::var("GROK_PREFIRE_LEAD_PERCENT")
+    std::env::var("GBX_GROK_PREFIRE_LEAD_PERCENT")
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(DEFAULT_PREFIRE_LEAD_PERCENT)
@@ -233,7 +233,7 @@ impl SessionActor {
         if !self.two_pass_active() {
             return PrefireOutcome::Disabled.into();
         }
-        if std::env::var("GROK_DEBUG_TWO_PASS_FAIL_PASS1")
+        if std::env::var("GBX_GROK_DEBUG_TWO_PASS_FAIL_PASS1")
             .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"))
         {
             tracing::info!(

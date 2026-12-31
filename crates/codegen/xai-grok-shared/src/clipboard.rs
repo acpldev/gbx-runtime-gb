@@ -765,7 +765,7 @@ mod platform {
     /// a privacy prompt. The focus/tick probes stay metadata-only either way. Thread-safety basis matches
     /// [`general_pasteboard`]: NSPasteboard is not MainThreadOnly, and only `types` and `dataForType:` are messaged.
     pub(super) fn native_image_read() -> Option<super::ImageData> {
-        if std::env::var_os("GROK_CLIPBOARD_NO_NATIVE_READ").is_some() {
+        if std::env::var_os("GBX_GROK_CLIPBOARD_NO_NATIVE_READ").is_some() {
             return None;
         }
         let _guard = PASTEBOARD_LOCK.lock();
@@ -1063,7 +1063,7 @@ mod platform {
     #[cfg(target_os = "linux")]
     fn data_control_kill_switch_set() -> bool {
         static SET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *SET.get_or_init(|| std::env::var_os("GROK_CLIPBOARD_NO_DATA_CONTROL").is_some())
+        *SET.get_or_init(|| std::env::var_os("GBX_GROK_CLIPBOARD_NO_DATA_CONTROL").is_some())
     }
 
     /// True when the arboard leg must be skipped entirely, so copies and pastes ride the CLI tools instead.

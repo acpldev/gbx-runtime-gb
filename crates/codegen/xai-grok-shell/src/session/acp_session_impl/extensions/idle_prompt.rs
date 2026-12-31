@@ -15,7 +15,7 @@ const DEFAULT_IDLE_NOTIFICATION_DELAY: Duration = Duration::from_secs(60);
 /// Debounce between the session settling idle and the `idle_prompt` notification, so it fires only on sustained inactivity.
 /// `GROK_IDLE_NOTIFICATION_DELAY_MS` overrides it (used by E2E tests).
 fn idle_notification_delay() -> Duration {
-    resolve_idle_notification_delay(std::env::var("GROK_IDLE_NOTIFICATION_DELAY_MS").ok())
+    resolve_idle_notification_delay(std::env::var("GBX_GROK_IDLE_NOTIFICATION_DELAY_MS").ok())
 }
 
 /// Split from [`idle_notification_delay`] so the env parsing is testable without touching the process env.

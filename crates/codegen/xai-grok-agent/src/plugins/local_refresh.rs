@@ -272,7 +272,7 @@ fn recopy_local_install(
 fn promote_tmp_to_dest(tmp: &Path, dest: &Path) -> std::io::Result<()> {
     #[cfg(test)]
     {
-        if std::env::var_os("XAI_GROK_TEST_FAIL_REFRESH_PROMOTE").is_some() {
+        if std::env::var_os("GBX_XAI_GROK_TEST_FAIL_REFRESH_PROMOTE").is_some() {
             return Err(std::io::Error::other(
                 "test-injected refresh promote failure",
             ));

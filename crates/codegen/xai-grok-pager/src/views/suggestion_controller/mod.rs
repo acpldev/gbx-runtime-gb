@@ -307,7 +307,7 @@ impl SuggestionController {
             enabled: xai_grok_config::env_bool("GROK_SUGGESTIONS").unwrap_or(false),
             dropdown: CompletionDropdownState::default(),
             ai_enabled: xai_grok_config::env_bool("GROK_SUGGESTIONS_AI").unwrap_or(false),
-            ai_model: std::env::var("GROK_SUGGESTIONS_AI_MODEL")
+            ai_model: std::env::var("GBX_GROK_SUGGESTIONS_AI_MODEL")
                 .ok()
                 .filter(|s| !s.is_empty()),
         }

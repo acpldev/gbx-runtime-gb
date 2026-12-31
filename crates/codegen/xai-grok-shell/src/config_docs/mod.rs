@@ -84,7 +84,7 @@ struct Row {
 }
 
 fn committed_markdown_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("GROK_CONFIG_REFERENCE_MD") {
+    if let Some(path) = std::env::var_os("GBX_GROK_CONFIG_REFERENCE_MD") {
         return PathBuf::from(path);
     }
     let root = find_monorepo_root().unwrap_or_else(|| {
@@ -130,7 +130,7 @@ fn load_markdown() -> String {
 }
 
 fn agents_md_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("GROK_CONFIG_DOCS_AGENTS_MD") {
+    if let Some(path) = std::env::var_os("GBX_GROK_CONFIG_DOCS_AGENTS_MD") {
         return PathBuf::from(path);
     }
     let crate_agents = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("AGENTS.md");

@@ -95,10 +95,10 @@ pub fn worktree_type() -> WorktreeType {
 
 /// Env override for grove vs copy (`grove` | `grove-fuse` | `grove-nfs` | `grove-projfs` | `nfs` | `copy`).
 /// Distinct from [`WorktreeType`] (`linked` | `standalone` | `git`).
-pub const ENV_WORKTREE_TYPE: &str = "GROK_WORKTREE_TYPE";
+pub const ENV_WORKTREE_TYPE: &str = "GBX_GROK_WORKTREE_TYPE";
 
 /// Convenience that enables both `grok clone` and session / `-w` Grove when specific knobs are unset.
-pub const ENV_GROVE: &str = "GROK_GROVE";
+pub const ENV_GROVE: &str = "GBX_GROK_GROVE";
 
 fn grove_from_str(s: &str) -> Option<bool> {
     match s.trim().to_ascii_lowercase().as_str() {

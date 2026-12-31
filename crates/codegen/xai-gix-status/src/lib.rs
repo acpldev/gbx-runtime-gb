@@ -13,7 +13,7 @@ const HARD_CAP: usize = 8;
 /// Reserve for non-gix threads; nproc tests use `used + OUTER_RESERVE - 2`.
 pub(crate) const OUTER_RESERVE: usize = 8;
 
-const ENV_THREADS: &str = "GROK_GIX_STATUS_THREADS";
+const ENV_THREADS: &str = "GBX_GROK_GIX_STATUS_THREADS";
 
 /// Pure produce-worker budget. Always `n >= 1`. Caps at 8; shrinks under tight
 /// soft nproc headroom (`headroom < 2` → 1).
@@ -279,8 +279,8 @@ mod nproc_tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    const CHILD_ENV: &str = "XAI_GIX_STATUS_NPROC_CHILD";
-    const REPO_ENV: &str = "XAI_GIX_STATUS_NPROC_REPO";
+    const CHILD_ENV: &str = "GBX_XAI_GIX_STATUS_NPROC_CHILD";
+    const REPO_ENV: &str = "GBX_XAI_GIX_STATUS_NPROC_REPO";
 
     /// Child exit protocol; 0 means the scan survived and saw the dirty file.
     const EXIT_SKIP: i32 = 2;

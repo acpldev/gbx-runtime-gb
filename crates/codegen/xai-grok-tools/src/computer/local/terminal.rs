@@ -49,7 +49,7 @@ pub(crate) const BACKGROUND_MAX_RUNTIME: Duration = Duration::from_secs(36_000);
 pub(crate) const FOREGROUND_BLOCK_BUDGET: Duration = Duration::from_secs(15);
 
 pub fn foreground_block_budget_from_env() -> Duration {
-    std::env::var("GROK_FOREGROUND_BLOCK_BUDGET_MS")
+    std::env::var("GBX_GROK_FOREGROUND_BLOCK_BUDGET_MS")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .map(Duration::from_millis)
@@ -61,7 +61,7 @@ pub fn foreground_block_budget_from_env() -> Duration {
 const MAX_OUTPUT_FILE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 
 fn output_file_cap_from_env() -> u64 {
-    std::env::var("GROK_MAX_OUTPUT_FILE_BYTES")
+    std::env::var("GBX_GROK_MAX_OUTPUT_FILE_BYTES")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(MAX_OUTPUT_FILE_BYTES)
@@ -3127,7 +3127,7 @@ async fn open_output_file(path: &std::path::Path) -> std::io::Result<File> {
 }
 
 #[cfg(unix)]
-const ENV_LOGIN_ENV: &str = "GROK_LOGIN_ENV";
+const ENV_LOGIN_ENV: &str = "GBX_GROK_LOGIN_ENV";
 
 #[cfg(unix)]
 fn login_env_capture_enabled() -> bool {

@@ -26,8 +26,8 @@ pub fn detect_from_env_map(env: &HashMap<String, String>) -> Option<SystemAppear
 /// Deliberate wrap/SSH stamps only, no inherited `COLORFGBG` guess.
 #[must_use]
 pub fn detect_explicit_from_env_map(env: &HashMap<String, String>) -> Option<SystemAppearance> {
-    parse_appearance_var(env_nonempty(env, "GROK_APPEARANCE"))
-        .or_else(|| parse_appearance_var(env_nonempty(env, "LC_GROK_APPEARANCE")))
+    parse_appearance_var(env_nonempty(env, "GBX_GROK_APPEARANCE"))
+        .or_else(|| parse_appearance_var(env_nonempty(env, "LC_GBX_GROK_APPEARANCE")))
 }
 
 /// Inherited `COLORFGBG` polarity guess.

@@ -19,13 +19,10 @@ pub fn grok_application_in(home: &std::path::Path) -> PathBuf {
     home.join("bin").join(name)
 }
 
-/// System-wide config directory: `/etc/grok/` on Unix, `None` on Windows.
+/// System-wide config directory: disabled in gbx-runtime-gb so official
+/// `/etc/grok` enterprise policies never interfere with `gbx`.
 pub fn system_config_dir() -> Option<PathBuf> {
-    if cfg!(unix) {
-        Some(PathBuf::from("/etc/grok"))
-    } else {
-        None
-    }
+    None
 }
 
 /// System path for the managed-settings.json used for settings compat, if it exists.

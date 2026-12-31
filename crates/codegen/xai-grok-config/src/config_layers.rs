@@ -359,20 +359,20 @@ mod tests {
     #[test]
     fn kill_switch_env_var_disables() {
         let _g = lock_grok_campaigns_env();
-        let prior = std::env::var_os("GROK_CAMPAIGNS");
+        let prior = std::env::var_os("GBX_GROK_CAMPAIGNS");
         let empty = toml::Value::Table(Default::default());
 
         // SAFETY: `lock_grok_campaigns_env` serializes this against every test that
         // mutates or reads GROK_CAMPAIGNS.
-        unsafe { std::env::set_var("GROK_CAMPAIGNS", "0") };
+        unsafe { std::env::set_var("GBX_GROK_CAMPAIGNS", "0") };
         assert!(campaigns_application_disabled(&empty));
 
-        unsafe { std::env::remove_var("GROK_CAMPAIGNS") };
+        unsafe { std::env::remove_var("GBX_GROK_CAMPAIGNS") };
         assert!(!campaigns_application_disabled(&empty));
 
         match prior {
-            Some(v) => unsafe { std::env::set_var("GROK_CAMPAIGNS", v) },
-            None => unsafe { std::env::remove_var("GROK_CAMPAIGNS") },
+            Some(v) => unsafe { std::env::set_var("GBX_GROK_CAMPAIGNS", v) },
+            None => unsafe { std::env::remove_var("GBX_GROK_CAMPAIGNS") },
         }
     }
 

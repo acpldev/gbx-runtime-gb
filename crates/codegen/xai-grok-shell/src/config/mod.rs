@@ -592,19 +592,19 @@ impl ModelOverrideConfig {
                 result.prompt_suggestion = PromptSuggestModelPin::Pinned(v);
             }
         }
-        if let Ok(v) = std::env::var("GROK_WEB_SEARCH_MODEL") {
+        if let Ok(v) = std::env::var("GBX_GROK_WEB_SEARCH_MODEL") {
             let v = v.trim();
             if !v.is_empty() {
                 result.web_search = v.to_owned();
             }
         }
-        if let Ok(v) = std::env::var("GROK_SESSION_SUMMARY_MODEL") {
+        if let Ok(v) = std::env::var("GBX_GROK_SESSION_SUMMARY_MODEL") {
             result.session_summary = non_empty_model_override(Some(v.as_str()));
         }
-        if let Ok(v) = std::env::var("GROK_IMAGE_DESCRIPTION_MODEL") {
+        if let Ok(v) = std::env::var("GBX_GROK_IMAGE_DESCRIPTION_MODEL") {
             result.image_description = non_empty_model_override(Some(v.as_str()));
         }
-        if let Ok(v) = std::env::var("GROK_PROMPT_SUGGESTIONS_MODEL")
+        if let Ok(v) = std::env::var("GBX_GROK_PROMPT_SUGGESTIONS_MODEL")
             && let Some(v) = non_empty_model_override(Some(v.as_str()))
         {
             result.prompt_suggestion = PromptSuggestModelPin::Env(v);
@@ -703,7 +703,7 @@ impl ToolsConfig {
                     .and_then(|v| v.as_integer()),
             },
         };
-        match std::env::var("GROK_RESPECT_GITIGNORE").as_deref() {
+        match std::env::var("GBX_GROK_RESPECT_GITIGNORE").as_deref() {
             Ok("0") | Ok("false") => {
                 result.respect_gitignore = false;
             }
@@ -712,7 +712,7 @@ impl ToolsConfig {
             }
             _ => {}
         }
-        match std::env::var("GROK_DISABLE_ZDR_INCOMPATIBLE_TOOLS").as_deref() {
+        match std::env::var("GBX_GROK_DISABLE_ZDR_INCOMPATIBLE_TOOLS").as_deref() {
             Ok("0") | Ok("false") => {
                 result.disable_zdr_incompatible_tools = false;
             }
@@ -840,7 +840,7 @@ impl StorageMode {
                 }
             }
         }
-        match std::env::var("GROK_STORAGE_MODE").as_deref() {
+        match std::env::var("GBX_GROK_STORAGE_MODE").as_deref() {
             Ok("writeback") => return Self::Writeback,
             Ok("local") => return Self::Local,
             _ => {}

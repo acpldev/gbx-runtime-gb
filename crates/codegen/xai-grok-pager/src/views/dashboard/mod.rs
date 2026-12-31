@@ -83,7 +83,7 @@ pub fn overlay_cycle_order(
 /// The slash command and CLI subcommand check this before opening; on `false` they print a toast and stay where they are.
 /// `var_os` avoids the per-call allocation of `var`.
 pub fn dashboard_enabled() -> bool {
-    if std::env::var_os("GROK_AGENT_DASHBOARD")
+    if std::env::var_os("GBX_GROK_AGENT_DASHBOARD")
         .as_deref()
         .is_some_and(|v| v == std::ffi::OsStr::new("0"))
     {
@@ -116,9 +116,9 @@ mod tests {
         // SAFETY: the test temporarily mutates a process-wide env var.
         // `serial_test`'s lock ensures no other test marked with the same
         // `GROK_AGENT_DASHBOARD` key reads it concurrently.
-        unsafe { std::env::set_var("GROK_AGENT_DASHBOARD", "0") };
+        unsafe { std::env::set_var("GBX_GROK_AGENT_DASHBOARD", "0") };
         assert_eq!(session_switch_hint_command(true), Some("/resume"));
-        unsafe { std::env::remove_var("GROK_AGENT_DASHBOARD") };
+        unsafe { std::env::remove_var("GBX_GROK_AGENT_DASHBOARD") };
     }
 
     /// Outside minimal the hint mirrors the dashboard flag.
@@ -128,9 +128,9 @@ mod tests {
     #[test]
     fn switch_hint_non_minimal_follows_dashboard_flag() {
         // SAFETY: see above; serialized on the GROK_AGENT_DASHBOARD key
-        unsafe { std::env::set_var("GROK_AGENT_DASHBOARD", "0") };
+        unsafe { std::env::set_var("GBX_GROK_AGENT_DASHBOARD", "0") };
         assert_eq!(session_switch_hint_command(false), None);
-        unsafe { std::env::remove_var("GROK_AGENT_DASHBOARD") };
+        unsafe { std::env::remove_var("GBX_GROK_AGENT_DASHBOARD") };
         assert_eq!(
             session_switch_hint_command(false),
             dashboard_enabled().then_some("/dashboard")

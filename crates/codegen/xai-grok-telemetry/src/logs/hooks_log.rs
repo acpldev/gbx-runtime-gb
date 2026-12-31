@@ -29,7 +29,7 @@ use tracing_subscriber::registry::LookupSpan;
 
 use xai_grok_config::grok_home;
 
-const ENV_HOOKS_LOG: &str = "GROK_HOOKS_LOG";
+const ENV_HOOKS_LOG: &str = "GBX_GROK_HOOKS_LOG";
 
 static LOG_GUARD: std::sync::OnceLock<Mutex<Option<tracing_appender::non_blocking::WorkerGuard>>> =
     std::sync::OnceLock::new();

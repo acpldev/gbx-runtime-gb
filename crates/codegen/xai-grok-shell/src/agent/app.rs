@@ -235,7 +235,7 @@ pub async fn run_stdio_agent(
         &grok_home::grok_home(),
         xai_file_utils::queue::DEFAULT_MAX_AGE,
     );
-    if let Ok(version) = std::env::var("GROK_CLIENT_VERSION") {
+    if let Ok(version) = std::env::var("GBX_GROK_CLIENT_VERSION") {
         crate::unified_log::info(
             "GROK_CLIENT_VERSION",
             None,
@@ -1504,7 +1504,7 @@ mod tests {
                 mark_external_otel_settings_resolved();
             }
         }
-        const PROXY_ENV_VAR: &str = "GROK_CLI_CHAT_PROXY_BASE_URL";
+        const PROXY_ENV_VAR: &str = "GBX_GROK_CLI_CHAT_PROXY_BASE_URL";
         let _restore = Restore {
             key: std::env::var_os(XAI_API_KEY_ENV_VAR),
             legacy: std::env::var_os(LEGACY_XAI_API_KEY_ENV_VAR),

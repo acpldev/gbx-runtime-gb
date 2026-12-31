@@ -1668,7 +1668,7 @@ mod tests {
     /// The env var that switches the helper process on, and the success exit code, for the PDEATHSIG test below.
     /// The success code is distinct and non-zero so a filter that matched no test (libtest would exit 0) can't pass by accident.
     #[cfg(target_os = "linux")]
-    const PDEATHSIG_HELPER_ENV: &str = "GROK_PDEATHSIG_HELPER";
+    const PDEATHSIG_HELPER_ENV: &str = "GBX_GROK_PDEATHSIG_HELPER";
     #[cfg(target_os = "linux")]
     const PDEATHSIG_HELPER_OK: i32 = 42;
 

@@ -15,7 +15,7 @@ use rustls::pki_types::pem::PemObject;
 
 pub const MAX_EXTRA_CA_BUNDLE_BYTES: u64 = 1024 * 1024;
 
-pub const ENV_GROK_EXTRA_CA_BUNDLE: &str = "GROK_EXTRA_CA_BUNDLE";
+pub const ENV_GROK_EXTRA_CA_BUNDLE: &str = "GBX_GROK_EXTRA_CA_BUNDLE";
 
 pub const ENV_SSL_CERT_FILE: &str = "SSL_CERT_FILE";
 

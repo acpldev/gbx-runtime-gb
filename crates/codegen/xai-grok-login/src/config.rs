@@ -152,7 +152,7 @@ const XAI_OAUTH2_LOCAL_ISSUER: &str = "http://localhost:22255";
 const DEFAULT_OAUTH2_REFERRER: &str = "grok-build";
 /// Returns `true` when `GROK_LOCAL_AUTH=1` is set, indicating the local accounts-app should be used as the OAuth2 issuer.
 pub fn use_local_auth() -> bool {
-    std::env::var("GROK_LOCAL_AUTH")
+    std::env::var("GBX_GROK_LOCAL_AUTH")
         .map(|v| !v.is_empty() && v != "0")
         .unwrap_or(false)
 }
@@ -330,10 +330,10 @@ impl OAuth2ProviderConfig {
         self.principal_type.as_deref() == Some(TEAM_PRINCIPAL_TYPE)
     }
     pub fn from_env() -> Option<Self> {
-        let issuer = std::env::var("GROK_OAUTH2_ISSUER").ok()?;
-        let client_id = std::env::var("GROK_OAUTH2_CLIENT_ID").ok()?;
-        let principal_type = std::env::var("GROK_OAUTH2_PRINCIPAL_TYPE").ok();
-        let principal_id = std::env::var("GROK_OAUTH2_PRINCIPAL_ID").ok();
+        let issuer = std::env::var("GBX_GROK_OAUTH2_ISSUER").ok()?;
+        let client_id = std::env::var("GBX_GROK_OAUTH2_CLIENT_ID").ok()?;
+        let principal_type = std::env::var("GBX_GROK_OAUTH2_PRINCIPAL_TYPE").ok();
+        let principal_id = std::env::var("GBX_GROK_OAUTH2_PRINCIPAL_ID").ok();
         let default_scopes = match principal_type.as_deref() {
             Some(TEAM_PRINCIPAL_TYPE) => default_team_oauth2_scopes(),
             _ => default_oauth2_scopes(),
@@ -341,13 +341,13 @@ impl OAuth2ProviderConfig {
         Some(Self {
             issuer,
             client_id,
-            scopes: std::env::var("GROK_OAUTH2_SCOPES")
+            scopes: std::env::var("GBX_GROK_OAUTH2_SCOPES")
                 .map(|s| s.split(',').map(|s| s.trim().to_owned()).collect())
                 .unwrap_or(default_scopes),
             principal_type,
             principal_id,
             referrer: Some(
-                std::env::var("GROK_OAUTH2_REFERRER")
+                std::env::var("GBX_GROK_OAUTH2_REFERRER")
                     .unwrap_or_else(|_| DEFAULT_OAUTH2_REFERRER.to_owned()),
             ),
         })
@@ -386,19 +386,19 @@ impl Default for GrokComConfig {
             )
         };
         let mut config = Self {
-            grok_ws_origin: std::env::var("GROK_WS_ORIGIN")
+            grok_ws_origin: std::env::var("GBX_GROK_WS_ORIGIN")
                 .unwrap_or_else(|_| PROD_WS_ORIGIN.to_owned()),
-            grok_ws_url: std::env::var("GROK_WS_URL")
+            grok_ws_url: std::env::var("GBX_GROK_WS_URL")
                 .unwrap_or_else(|_| PROD_RELAY_WS_URL.to_owned()),
             token_header: "xai-grok-cli".to_owned(),
             oidc,
             oauth2,
-            auth_provider_command: std::env::var("GROK_AUTH_PROVIDER_COMMAND").ok(),
-            auth_provider_label: std::env::var("GROK_AUTH_PROVIDER_LABEL").ok(),
-            auth_token_ttl: std::env::var("GROK_AUTH_TOKEN_TTL")
+            auth_provider_command: std::env::var("GBX_GROK_AUTH_PROVIDER_COMMAND").ok(),
+            auth_provider_label: std::env::var("GBX_GROK_AUTH_PROVIDER_LABEL").ok(),
+            auth_token_ttl: std::env::var("GBX_GROK_AUTH_TOKEN_TTL")
                 .ok()
                 .and_then(|v| v.parse().ok()),
-            disable_api_key_auth: std::env::var("GROK_DISABLE_API_KEY_AUTH")
+            disable_api_key_auth: std::env::var("GBX_GROK_DISABLE_API_KEY_AUTH")
                 .ok()
                 .map(|v| env_flag_enabled(&v)),
             force_login_team_uuid: None,
@@ -420,14 +420,14 @@ fn env_flag_enabled(value: &str) -> bool {
 /// True when the admin has set `GROK_DISABLE_API_KEY_AUTH` to a truthy value in the process environment.
 /// It is read at call time and OR-ed into `api_key_auth_disabled()`, so a user-layer `config.toml` cannot override the lockdown.
 fn env_lockdown_forced() -> bool {
-    std::env::var("GROK_DISABLE_API_KEY_AUTH")
+    std::env::var("GBX_GROK_DISABLE_API_KEY_AUTH")
         .ok()
         .is_some_and(|v| env_flag_enabled(&v))
 }
 /// Env var for the login-team pin.
 /// It is named `..._TEAM_ID` (the user-facing "team id") while the config key stays `force_login_team_uuid` for backward compatibility.
 /// The two intentionally differ, so do not rename either.
-const FORCE_LOGIN_TEAM_ID_ENV: &str = "GROK_FORCE_LOGIN_TEAM_ID";
+const FORCE_LOGIN_TEAM_ID_ENV: &str = "GBX_GROK_FORCE_LOGIN_TEAM_ID";
 /// The `GROK_FORCE_LOGIN_TEAM_ID` env override; the env tier in [`resolve_force_login_team`].
 pub fn force_login_team_from_env() -> Option<ForceLoginTeam> {
     let raw = std::env::var(FORCE_LOGIN_TEAM_ID_ENV).ok()?;
@@ -518,15 +518,15 @@ fn parse_force_login_team(raw: &str) -> Option<ForceLoginTeam> {
 }
 impl OidcAuthConfig {
     pub fn from_env() -> Option<Self> {
-        let issuer = std::env::var("GROK_OIDC_ISSUER").ok()?;
-        let client_id = std::env::var("GROK_OIDC_CLIENT_ID").ok()?;
+        let issuer = std::env::var("GBX_GROK_OIDC_ISSUER").ok()?;
+        let client_id = std::env::var("GBX_GROK_OIDC_CLIENT_ID").ok()?;
         Some(Self {
             issuer,
             client_id,
-            scopes: std::env::var("GROK_OIDC_SCOPES")
+            scopes: std::env::var("GBX_GROK_OIDC_SCOPES")
                 .map(|s| s.split(',').map(|s| s.trim().to_owned()).collect())
                 .unwrap_or_else(|_| default_oidc_scopes()),
-            audience: std::env::var("GROK_OIDC_AUDIENCE").ok(),
+            audience: std::env::var("GBX_GROK_OIDC_AUDIENCE").ok(),
         })
     }
 }

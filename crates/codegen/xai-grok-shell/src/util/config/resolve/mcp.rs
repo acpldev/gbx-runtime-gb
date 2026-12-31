@@ -91,7 +91,7 @@ pub const DEFAULT_MCP_STARTUP_TIMEOUT_SECS: u64 = 30;
 
 /// Env override for the MCP startup timeout, in milliseconds (shared with common third-party tooling, so an existing setting carries over).
 const ENV_MCP_TIMEOUT_MS: &str = "MCP_TIMEOUT";
-const ENV_MCP_STARTUP_TIMEOUT_SECS: &str = "GROK_MCP_STARTUP_TIMEOUT_SECS";
+const ENV_MCP_STARTUP_TIMEOUT_SECS: &str = "GBX_GROK_MCP_STARTUP_TIMEOUT_SECS";
 
 /// Cached remote settings `mcp_startup_timeout_secs` (`0` means unset).
 /// MCP servers start from free functions with no handle to the live `RemoteSettings`, so the remote tier is cached here when settings are applied.

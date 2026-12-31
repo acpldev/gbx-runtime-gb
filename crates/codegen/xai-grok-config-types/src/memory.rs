@@ -672,7 +672,7 @@ impl MemoryConfig {
         let gc = memory.gc.as_ref();
         let dream = memory.dream.as_ref();
         let remote_v2 = remote.and_then(|settings| settings.memory_v2.as_ref());
-        let legacy_enabled = crate::BoolFlag::env("GROK_MEMORY")
+        let legacy_enabled = crate::BoolFlag::env("GBX_GROK_MEMORY")
             .cli(memory_enabled_override)
             .config(memory.enabled)
             .feature_flag(remote.and_then(|settings| settings.memory_enabled))

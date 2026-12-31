@@ -961,7 +961,7 @@ pub(crate) fn session_registry_from_toml_opt(root: &TomlValue) -> Option<bool> {
 }
 
 /// Overrides `[cli] session_registry`; usable before `~/.grok/config.toml` exists.
-pub const SESSION_REGISTRY_ENV_VAR: &str = "GROK_SESSION_REGISTRY";
+pub const SESSION_REGISTRY_ENV_VAR: &str = "GBX_GROK_SESSION_REGISTRY";
 
 pub(crate) fn session_registry_from_env_opt() -> Option<bool> {
     xai_grok_config::env_bool(SESSION_REGISTRY_ENV_VAR)

@@ -2439,7 +2439,7 @@ fn restore_code_checkout_allowed_in(
         .unwrap_or(false)
 }
 /// Env var backing the `workspace_rewind_git` flag. See [`git_rewind_enabled`].
-const REWIND_GIT_ENV: &str = "GROK_WORKSPACE_REWIND_GIT";
+const REWIND_GIT_ENV: &str = "GBX_GROK_WORKSPACE_REWIND_GIT";
 /// Whether the git rewind domain (capture and soft restore) is enabled.
 /// Default OFF: git is the only domain that moves `HEAD`, so it is gated behind `workspace_rewind_git`.
 pub fn git_rewind_enabled() -> bool {

@@ -415,12 +415,12 @@ impl StatusConfig {
                 defaults.preview_discovery_refresh,
             ),
             preview_control_port: defaults.preview_control_port,
-            session_restored: std::env::var("GROK_SESSION_RESTORED").as_deref() == Ok("true"),
-            revive_script_configured: std::env::var("GROK_REVIVE_SCRIPT_CONFIGURED").as_deref()
+            session_restored: std::env::var("GBX_GROK_SESSION_RESTORED").as_deref() == Ok("true"),
+            revive_script_configured: std::env::var("GBX_GROK_REVIVE_SCRIPT_CONFIGURED").as_deref()
                 == Ok("true"),
-            resume_nudge_disabled: std::env::var("GROK_RESUME_NUDGE_DISABLED").as_deref()
+            resume_nudge_disabled: std::env::var("GBX_GROK_RESUME_NUDGE_DISABLED").as_deref()
                 == Ok("true"),
-            computer_session_resumed_emit: std::env::var("GROK_COMPUTER_SESSION_RESUMED_EMIT")
+            computer_session_resumed_emit: std::env::var("GBX_GROK_COMPUTER_SESSION_RESUMED_EMIT")
                 .as_deref()
                 == Ok("true"),
         };
@@ -433,8 +433,8 @@ impl StatusConfig {
     /// Reading just these two vars avoids re-running [`validate`](Self::validate) (and its possible duplicate `warn!`).
     pub fn agent_timeouts_from_env() -> (Duration, Duration) {
         let defaults = Self::default();
-        const RPC_VAR: &str = "GROK_WORKSPACE_AGENT_RPC_TIMEOUT_SECS";
-        const CONNECT_VAR: &str = "GROK_WORKSPACE_AGENT_CONNECT_TIMEOUT_SECS";
+        const RPC_VAR: &str = "GBX_GROK_WORKSPACE_AGENT_RPC_TIMEOUT_SECS";
+        const CONNECT_VAR: &str = "GBX_GROK_WORKSPACE_AGENT_CONNECT_TIMEOUT_SECS";
         (
             nonzero_secs_or(
                 RPC_VAR,
@@ -1012,11 +1012,11 @@ mod tests {
     #[test]
     fn from_env_reads_session_restored_true_only() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        unsafe { std::env::set_var("GROK_SESSION_RESTORED", "true") };
+        unsafe { std::env::set_var("GBX_GROK_SESSION_RESTORED", "true") };
         let restored = StatusConfig::from_env().session_restored;
-        unsafe { std::env::set_var("GROK_SESSION_RESTORED", "1") };
+        unsafe { std::env::set_var("GBX_GROK_SESSION_RESTORED", "1") };
         let non_canonical = StatusConfig::from_env().session_restored;
-        unsafe { std::env::remove_var("GROK_SESSION_RESTORED") };
+        unsafe { std::env::remove_var("GBX_GROK_SESSION_RESTORED") };
         assert!(restored);
         assert!(!non_canonical);
     }
@@ -1024,11 +1024,11 @@ mod tests {
     #[test]
     fn from_env_reads_revive_script_configured_true_only() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        unsafe { std::env::set_var("GROK_REVIVE_SCRIPT_CONFIGURED", "true") };
+        unsafe { std::env::set_var("GBX_GROK_REVIVE_SCRIPT_CONFIGURED", "true") };
         let configured = StatusConfig::from_env().revive_script_configured;
-        unsafe { std::env::set_var("GROK_REVIVE_SCRIPT_CONFIGURED", "1") };
+        unsafe { std::env::set_var("GBX_GROK_REVIVE_SCRIPT_CONFIGURED", "1") };
         let non_canonical = StatusConfig::from_env().revive_script_configured;
-        unsafe { std::env::remove_var("GROK_REVIVE_SCRIPT_CONFIGURED") };
+        unsafe { std::env::remove_var("GBX_GROK_REVIVE_SCRIPT_CONFIGURED") };
         assert!(configured);
         assert!(!non_canonical);
     }
@@ -1036,11 +1036,11 @@ mod tests {
     #[test]
     fn from_env_reads_resume_nudge_disabled_true_only() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        unsafe { std::env::set_var("GROK_RESUME_NUDGE_DISABLED", "true") };
+        unsafe { std::env::set_var("GBX_GROK_RESUME_NUDGE_DISABLED", "true") };
         let disabled = StatusConfig::from_env().resume_nudge_disabled;
-        unsafe { std::env::set_var("GROK_RESUME_NUDGE_DISABLED", "1") };
+        unsafe { std::env::set_var("GBX_GROK_RESUME_NUDGE_DISABLED", "1") };
         let non_canonical = StatusConfig::from_env().resume_nudge_disabled;
-        unsafe { std::env::remove_var("GROK_RESUME_NUDGE_DISABLED") };
+        unsafe { std::env::remove_var("GBX_GROK_RESUME_NUDGE_DISABLED") };
         assert!(disabled);
         assert!(!non_canonical);
     }
@@ -1048,11 +1048,11 @@ mod tests {
     #[test]
     fn from_env_reads_computer_session_resumed_emit_true_only() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        unsafe { std::env::set_var("GROK_COMPUTER_SESSION_RESUMED_EMIT", "true") };
+        unsafe { std::env::set_var("GBX_GROK_COMPUTER_SESSION_RESUMED_EMIT", "true") };
         let enabled = StatusConfig::from_env().computer_session_resumed_emit;
-        unsafe { std::env::set_var("GROK_COMPUTER_SESSION_RESUMED_EMIT", "1") };
+        unsafe { std::env::set_var("GBX_GROK_COMPUTER_SESSION_RESUMED_EMIT", "1") };
         let non_canonical = StatusConfig::from_env().computer_session_resumed_emit;
-        unsafe { std::env::remove_var("GROK_COMPUTER_SESSION_RESUMED_EMIT") };
+        unsafe { std::env::remove_var("GBX_GROK_COMPUTER_SESSION_RESUMED_EMIT") };
         assert!(enabled);
         assert!(!non_canonical);
     }
@@ -1060,27 +1060,32 @@ mod tests {
     #[test]
     fn from_env_reads_idle_ignore_background_true() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        unsafe { std::env::set_var("GROK_WORKSPACE_IDLE_IGNORE_BACKGROUND_TASKS", "true") };
+        unsafe { std::env::set_var("GBX_GROK_WORKSPACE_IDLE_IGNORE_BACKGROUND_TASKS", "true") };
         let cfg = StatusConfig::from_env();
-        unsafe { std::env::remove_var("GROK_WORKSPACE_IDLE_IGNORE_BACKGROUND_TASKS") };
+        unsafe { std::env::remove_var("GBX_GROK_WORKSPACE_IDLE_IGNORE_BACKGROUND_TASKS") };
         assert!(cfg.idle_ignores_background);
     }
 
     #[test]
     fn from_env_reads_preview_activity_window() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        unsafe { std::env::set_var("GROK_WORKSPACE_PREVIEW_ACTIVITY_WINDOW_MS", "120000") };
+        unsafe { std::env::set_var("GBX_GROK_WORKSPACE_PREVIEW_ACTIVITY_WINDOW_MS", "120000") };
         let cfg = StatusConfig::from_env();
-        unsafe { std::env::remove_var("GROK_WORKSPACE_PREVIEW_ACTIVITY_WINDOW_MS") };
+        unsafe { std::env::remove_var("GBX_GROK_WORKSPACE_PREVIEW_ACTIVITY_WINDOW_MS") };
         assert_eq!(cfg.preview_activity_window, Duration::from_millis(120_000));
     }
 
     #[test]
     fn from_env_reads_preview_activity_scrape_interval() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        unsafe { std::env::set_var("GROK_WORKSPACE_PREVIEW_ACTIVITY_SCRAPE_INTERVAL_MS", "5000") };
+        unsafe {
+            std::env::set_var(
+                "GBX_GROK_WORKSPACE_PREVIEW_ACTIVITY_SCRAPE_INTERVAL_MS",
+                "5000",
+            )
+        };
         let cfg = StatusConfig::from_env();
-        unsafe { std::env::remove_var("GROK_WORKSPACE_PREVIEW_ACTIVITY_SCRAPE_INTERVAL_MS") };
+        unsafe { std::env::remove_var("GBX_GROK_WORKSPACE_PREVIEW_ACTIVITY_SCRAPE_INTERVAL_MS") };
         assert_eq!(
             cfg.preview_activity_scrape_interval,
             Duration::from_millis(5_000)
@@ -1135,18 +1140,18 @@ mod tests {
     #[test]
     fn from_env_reads_rpc_activity_window() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        unsafe { std::env::set_var("GROK_WORKSPACE_RPC_ACTIVITY_WINDOW_MS", "30000") };
+        unsafe { std::env::set_var("GBX_GROK_WORKSPACE_RPC_ACTIVITY_WINDOW_MS", "30000") };
         let cfg = StatusConfig::from_env();
-        unsafe { std::env::remove_var("GROK_WORKSPACE_RPC_ACTIVITY_WINDOW_MS") };
+        unsafe { std::env::remove_var("GBX_GROK_WORKSPACE_RPC_ACTIVITY_WINDOW_MS") };
         assert_eq!(cfg.rpc_activity_window, Duration::from_millis(30_000));
     }
 
     #[test]
     fn from_env_reads_presence_activity_window() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        unsafe { std::env::set_var("GROK_WORKSPACE_PRESENCE_ACTIVITY_WINDOW_MS", "45000") };
+        unsafe { std::env::set_var("GBX_GROK_WORKSPACE_PRESENCE_ACTIVITY_WINDOW_MS", "45000") };
         let cfg = StatusConfig::from_env();
-        unsafe { std::env::remove_var("GROK_WORKSPACE_PRESENCE_ACTIVITY_WINDOW_MS") };
+        unsafe { std::env::remove_var("GBX_GROK_WORKSPACE_PRESENCE_ACTIVITY_WINDOW_MS") };
         assert_eq!(cfg.presence_activity_window, Duration::from_millis(45_000));
     }
 
@@ -1338,18 +1343,18 @@ mod tests {
         assert_eq!(cfg, ProactiveRefreshConfig::default());
         assert!(cfg.enabled);
 
-        unsafe { std::env::set_var("GROK_WORKSPACE_OIDC_PROACTIVE_REFRESH_ENABLED", "false") };
+        unsafe { std::env::set_var("GBX_GROK_WORKSPACE_OIDC_PROACTIVE_REFRESH_ENABLED", "false") };
         let cfg = ProactiveRefreshConfig::from_env();
         assert!(
             !cfg.enabled,
             "explicit false is the env kill-switch and must still win"
         );
 
-        unsafe { std::env::set_var("GROK_WORKSPACE_OIDC_PROACTIVE_REFRESH_ENABLED", "true") };
-        unsafe { std::env::set_var("GROK_WORKSPACE_OIDC_REFRESH_FRACTION", "0.7") };
-        unsafe { std::env::set_var("GROK_WORKSPACE_OIDC_REFRESH_JITTER_FRACTION", "0.1") };
-        unsafe { std::env::set_var("GROK_WORKSPACE_OIDC_REFRESH_SAFETY_MARGIN_SECS", "90") };
-        unsafe { std::env::set_var("GROK_WORKSPACE_OIDC_MIN_REFRESH_INTERVAL_SECS", "30") };
+        unsafe { std::env::set_var("GBX_GROK_WORKSPACE_OIDC_PROACTIVE_REFRESH_ENABLED", "true") };
+        unsafe { std::env::set_var("GBX_GROK_WORKSPACE_OIDC_REFRESH_FRACTION", "0.7") };
+        unsafe { std::env::set_var("GBX_GROK_WORKSPACE_OIDC_REFRESH_JITTER_FRACTION", "0.1") };
+        unsafe { std::env::set_var("GBX_GROK_WORKSPACE_OIDC_REFRESH_SAFETY_MARGIN_SECS", "90") };
+        unsafe { std::env::set_var("GBX_GROK_WORKSPACE_OIDC_MIN_REFRESH_INTERVAL_SECS", "30") };
         let cfg = ProactiveRefreshConfig::from_env();
         assert!(cfg.enabled);
         assert_eq!(cfg.fraction, 0.7);
@@ -1357,8 +1362,8 @@ mod tests {
         assert_eq!(cfg.safety_margin, Duration::from_secs(90));
         assert_eq!(cfg.min_refresh_interval, Duration::from_secs(30));
 
-        unsafe { std::env::set_var("GROK_WORKSPACE_OIDC_REFRESH_FRACTION", "nope") };
-        unsafe { std::env::set_var("GROK_WORKSPACE_OIDC_REFRESH_JITTER_FRACTION", "9") };
+        unsafe { std::env::set_var("GBX_GROK_WORKSPACE_OIDC_REFRESH_FRACTION", "nope") };
+        unsafe { std::env::set_var("GBX_GROK_WORKSPACE_OIDC_REFRESH_JITTER_FRACTION", "9") };
         let cfg = ProactiveRefreshConfig::from_env();
         assert_eq!(cfg.fraction, 0.6);
         assert_eq!(cfg.jitter_fraction, 0.2);

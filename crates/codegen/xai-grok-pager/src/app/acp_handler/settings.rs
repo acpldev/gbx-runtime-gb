@@ -131,7 +131,7 @@ pub(super) fn handle_settings_update(notif: &acp::ExtNotification, app: &mut App
     }
     if let Some(v) = update.privacy_banner_reshow_days {
         app.privacy_banner_reshow_days = Some(
-            std::env::var("GROK_PRIVACY_BANNER_RESHOW_DAYS")
+            std::env::var("GBX_GROK_PRIVACY_BANNER_RESHOW_DAYS")
                 .ok()
                 .and_then(|s| s.trim().parse().ok())
                 .unwrap_or(v),
@@ -199,7 +199,7 @@ pub(super) fn handle_settings_update(notif: &acp::ExtNotification, app: &mut App
     // TODO: extract resolve_session_picker_grouped helper (duplicates event_loop.rs:143-160)
     // The env var beats config, which beats remote (mirrors event_loop.rs startup)
     if let Some(remote_val) = update.session_picker_grouped {
-        let resolved = std::env::var("GROK_SESSION_PICKER_GROUPED")
+        let resolved = std::env::var("GBX_GROK_SESSION_PICKER_GROUPED")
             .ok()
             .and_then(|v| match v.as_str() {
                 "1" | "true" => Some(true),

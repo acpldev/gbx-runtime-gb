@@ -1,4 +1,20 @@
+use std::borrow::Cow;
+use std::ffi::OsString;
+
+pub const GBX_BUILTIN_MCP_URL_ENV: &str = "GBX_BUILTIN_MCP_URL";
+pub const GBX_BUILTIN_MCP_NAME_ENV: &str = "GBX_BUILTIN_MCP_NAME";
+pub const GBX_NO_COMPUTER_USE_ENV: &str = "GBX_NO_COMPUTER_USE";
+pub const DEFAULT_BUILTIN_MCP_NAME: &str = "gbx-computer-use";
+
 pub const FIRST_PARTY_CREDENTIAL_ENV_VARS: &[&str] = &[
+    "GBX_GROK_AUTH",
+    "GBX_GROK_AUTH_PATH",
+    "GBX_XAI_API_KEY",
+    "GBX_GROK_DEPLOYMENT_KEY",
+    "GBX_GROK_CODE_XAI_API_KEY",
+    "GBX_GROK_EXTRA_AUTH_KEY",
+    "GBX_GROK_TRACE_UPLOAD_CREDENTIALS_FILE",
+    "GBX_GROK_INTERNAL_OTLP_HEADERS",
     "GROK_AUTH",
     "GROK_AUTH_PATH",
     "XAI_API_KEY",
@@ -10,6 +26,30 @@ pub const FIRST_PARTY_CREDENTIAL_ENV_VARS: &[&str] = &[
     "GROK_INTERNAL_OTLP_HEADERS",
 ];
 
+/// Maps any `GROK_*` or `XAI_*` environment variable name to its isolated
+/// `GBX_GROK_*` / `GBX_XAI_*` counterpart so `gbx-runtime-gb` never collides
+/// with an official `grok` installation on the same machine.
+pub fn gbx_env_name(name: &str) -> Cow<'_, str> {
+    if name.starts_with("GROK_") || name.starts_with("XAI_") {
+        Cow::Owned(format!("GBX_{name}"))
+    } else {
+        Cow::Borrowed(name)
+    }
+}
+
+/// Read an environment variable, automatically applying the `GBX_` prefix to
+/// `GROK_*` and `XAI_*` names (never falling back to unprefixed variables).
+pub fn var(name: &str) -> Result<String, std::env::VarError> {
+    let key = gbx_env_name(name);
+    std::env::var(key.as_ref())
+}
+
+/// Read an OS-string environment variable with the same `GBX_` prefix rule.
+pub fn var_os(name: &str) -> Option<OsString> {
+    let key = gbx_env_name(name);
+    std::env::var_os(key.as_ref())
+}
+
 fn parse_bool(value: &str) -> Option<bool> {
     match value.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" | "enabled" => Some(true),
@@ -19,11 +59,11 @@ fn parse_bool(value: &str) -> Option<bool> {
 }
 
 pub fn env_bool(name: &str) -> Option<bool> {
-    parse_bool(&std::env::var(name).ok()?)
+    parse_bool(&var(name).ok()?)
 }
 
 pub fn env_string(name: &str) -> Option<String> {
-    let value = std::env::var(name).ok()?;
+    let value = var(name).ok()?;
     let trimmed = value.trim();
     if trimmed.is_empty() {
         None
@@ -32,10 +72,33 @@ pub fn env_string(name: &str) -> Option<String> {
     }
 }
 
+/// Configured Streamable HTTP URL for the parent `gbx` built-in MCP server (`GBX_BUILTIN_MCP_URL`).
+pub fn builtin_mcp_url() -> Option<String> {
+    env_string(GBX_BUILTIN_MCP_URL_ENV)
+}
+
+/// Configured name for the parent `gbx` built-in MCP server (`GBX_BUILTIN_MCP_NAME`, default `"gbx-computer-use"`).
+pub fn builtin_mcp_name() -> String {
+    env_string(GBX_BUILTIN_MCP_NAME_ENV).unwrap_or_else(|| DEFAULT_BUILTIN_MCP_NAME.to_string())
+}
+
+/// True when `GBX_NO_COMPUTER_USE` is set to a truthy spelling (`1`, `true`, `yes`, `on`, `enabled`).
+pub fn computer_use_disabled() -> bool {
+    matches!(env_bool(GBX_NO_COMPUTER_USE_ENV), Some(true))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::EnvVarGuard;
+
+    #[test]
+    fn gbx_env_name_prefixes_grok_and_xai_only() {
+        assert_eq!(gbx_env_name("GROK_HOME"), "GBX_GROK_HOME");
+        assert_eq!(gbx_env_name("XAI_API_KEY"), "GBX_XAI_API_KEY");
+        assert_eq!(gbx_env_name("GBX_GROK_HOME"), "GBX_GROK_HOME");
+        assert_eq!(gbx_env_name("NO_COLOR"), "NO_COLOR");
+    }
 
     #[test]
     fn parse_bool_reads_known_spellings() {
@@ -51,10 +114,48 @@ mod tests {
     }
 
     #[test]
-    fn env_string_trims_and_treats_blank_as_unset() {
-        let guard = EnvVarGuard::set("GROK_TEST_ENV_STRING", "  hi  ");
+    fn env_string_reads_gbx_prefixed_and_ignores_unprefixed() {
+        let guard = EnvVarGuard::set("GROK_TEST_ENV_STRING", "legacy")
+            .and_remove("GBX_GROK_TEST_ENV_STRING");
+        assert_eq!(env_string("GROK_TEST_ENV_STRING"), None);
+        drop(guard);
+
+        let guard = EnvVarGuard::set("GBX_GROK_TEST_ENV_STRING", "  hi  ");
         assert_eq!(env_string("GROK_TEST_ENV_STRING"), Some("hi".to_string()));
         guard.set_value("   ");
         assert_eq!(env_string("GROK_TEST_ENV_STRING"), None);
+    }
+
+    #[test]
+    fn builtin_mcp_helpers_read_env_and_default_name() {
+        let _guard = EnvVarGuard::remove(GBX_BUILTIN_MCP_URL_ENV)
+            .and_remove(GBX_BUILTIN_MCP_NAME_ENV)
+            .and_remove(GBX_NO_COMPUTER_USE_ENV);
+        assert_eq!(builtin_mcp_url(), None);
+        assert_eq!(builtin_mcp_name(), DEFAULT_BUILTIN_MCP_NAME);
+        assert!(!computer_use_disabled());
+        drop(_guard);
+
+        let _guard = EnvVarGuard::set(GBX_BUILTIN_MCP_URL_ENV, " http://127.0.0.1:43210/gbx/mcp ")
+            .and_set(GBX_BUILTIN_MCP_NAME_ENV, " custom-cua ")
+            .and_set(GBX_NO_COMPUTER_USE_ENV, "true");
+        assert_eq!(
+            builtin_mcp_url().as_deref(),
+            Some("http://127.0.0.1:43210/gbx/mcp")
+        );
+        assert_eq!(builtin_mcp_name(), "custom-cua");
+        assert!(computer_use_disabled());
+    }
+
+    #[test]
+    fn computer_use_disabled_recognizes_truthy_and_falsy_values() {
+        for truthy in ["1", "true", "TRUE", "yes", "on"] {
+            let _guard = EnvVarGuard::set(GBX_NO_COMPUTER_USE_ENV, truthy);
+            assert!(computer_use_disabled(), "expected truthy for {truthy}");
+        }
+        for falsy in ["0", "false", "no", "off", "", "   "] {
+            let _guard = EnvVarGuard::set(GBX_NO_COMPUTER_USE_ENV, falsy);
+            assert!(!computer_use_disabled(), "expected falsy for {falsy:?}");
+        }
     }
 }

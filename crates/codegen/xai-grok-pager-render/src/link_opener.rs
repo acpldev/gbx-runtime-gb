@@ -60,7 +60,7 @@ pub fn browser_unavailable_line(url: &str, copied: bool) -> String {
 pub fn open_url(url: &str) -> bool {
     // PTY e2e tests must see the open without launching a real browser
     // When this env var is set, append the URL to the file and skip the OS opener
-    if let Ok(path) = std::env::var("GROK_TEST_OPEN_URL_FILE") {
+    if let Ok(path) = std::env::var("GBX_GROK_TEST_OPEN_URL_FILE") {
         use std::io::Write;
         // Report the failed write: swallowing it leaves the PTY test failing with a generic timeout and no clue why
         if let Err(e) = std::fs::OpenOptions::new()

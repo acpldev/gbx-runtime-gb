@@ -1349,7 +1349,7 @@ mod tests {
         // F5 regression: the "no repo configs means Trusted" verdict is PROVISIONAL, so it must NOT be cached as a durable grant
         // Otherwise a clone that is empty when first resolved, then gains a code-exec config (git pull / agent write), would ride the stale grant
         // The new hooks/plugins would then load and run ungated on the next /hooks reload or new session (TOCTOU) Drives the real `resolve_and_record` and `project_scope_allowed` Force the feature on via env (highest precedence) so the test does not depend on the host's folder-trust config
-        unsafe { std::env::set_var("GROK_FOLDER_TRUST", "1") };
+        unsafe { std::env::set_var("GBX_GROK_FOLDER_TRUST", "1") };
         // Simulate a release-stamped build
         // An unstamped local/dev build (as in CI, no GROK_VERSION) auto-trusts, so the gate would never engage without this
         unsafe { std::env::set_var(xai_grok_version::TEST_VERSION_ENV, "0.0.0-sim") };
@@ -1374,7 +1374,7 @@ mod tests {
         assert!(!project_scope_allowed(tmp.path()));
 
         unsafe { std::env::remove_var(xai_grok_version::TEST_VERSION_ENV) };
-        unsafe { std::env::remove_var("GROK_FOLDER_TRUST") };
+        unsafe { std::env::remove_var("GBX_GROK_FOLDER_TRUST") };
     }
 
     #[test]

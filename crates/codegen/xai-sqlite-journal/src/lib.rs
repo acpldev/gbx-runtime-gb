@@ -41,7 +41,7 @@ impl JournalMode {
     /// yet), so callers must create it first. `GROK_SQLITE_JOURNAL_MODE` (`wal`|`truncate`) overrides detection as a field
     /// kill-switch.
     pub fn for_db_path(db_path: &Path) -> Self {
-        let env = std::env::var("GROK_SQLITE_JOURNAL_MODE").ok();
+        let env = std::env::var("GBX_GROK_SQLITE_JOURNAL_MODE").ok();
         match mode_from_env(env.as_deref()) {
             EnvOverride::Mode(mode) => {
                 // Loud so field flips of the kill-switch are greppable in logs.
@@ -594,7 +594,7 @@ mod tests {
     #[test]
     fn for_db_path_defaults_to_wal_on_local_fs() {
         // Ambient override would invalidate the assertion; skip if set.
-        if std::env::var("GROK_SQLITE_JOURNAL_MODE").is_ok() {
+        if std::env::var("GBX_GROK_SQLITE_JOURNAL_MODE").is_ok() {
             return;
         }
         let tmp = TempDir::new().unwrap();

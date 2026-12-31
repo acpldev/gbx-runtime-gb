@@ -44,7 +44,7 @@ pub(crate) fn worker_runtime() -> Result<&'static tokio::runtime::Handle, std::i
     Ok(WORKER.get_or_init(|| runtime).handle())
 }
 fn build_worker_runtime() -> std::io::Result<tokio::runtime::Runtime> {
-    let workers = std::env::var("GROK_SUBAGENT_WORKER_THREADS")
+    let workers = std::env::var("GBX_GROK_SUBAGENT_WORKER_THREADS")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
         .filter(|&n| n > 0)

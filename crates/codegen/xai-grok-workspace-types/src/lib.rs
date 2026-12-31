@@ -65,7 +65,7 @@ pub mod types;
 /// StartSession env whose value is the dest-less `grok-files` remount
 /// command (knobs included). The bind hook applies dest from `session_root`
 /// (conversation / parent id) per bind. Absent / empty keeps the no-op hook.
-pub const ARTIFACTS_BIND_REMOUNT_ENV: &str = "GROK_ARTIFACTS_BIND_REMOUNT";
+pub const ARTIFACTS_BIND_REMOUNT_ENV: &str = "GBX_GROK_ARTIFACTS_BIND_REMOUNT";
 
 /// `grok-files mount` flag naming the token file the worker re-reads per
 /// request.

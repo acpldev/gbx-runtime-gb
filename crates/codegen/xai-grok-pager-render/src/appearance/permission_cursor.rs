@@ -107,7 +107,7 @@ thread_local! {
 pub fn load_default_selected_permission() -> DefaultSelectedPermission {
     CONFIG_LOADED.with(|loaded| {
         if !loaded.get() {
-            let resolved = std::env::var("GROK_DEFAULT_SELECTED_PERMISSION")
+            let resolved = std::env::var("GBX_GROK_DEFAULT_SELECTED_PERMISSION")
                 .ok()
                 .map(|s| DefaultSelectedPermission::from_config_value(&s))
                 .filter(|p| *p != DefaultSelectedPermission::AlwaysAllowAllSessions)

@@ -308,7 +308,7 @@ pub(crate) fn branch_icon() -> &'static str {
     static ICON: OnceLock<&str> = OnceLock::new();
     ICON.get_or_init(|| {
         decide_branch_icon(
-            std::env::var("GROK_NERD_FONTS").ok().as_deref(),
+            std::env::var("GBX_GROK_NERD_FONTS").ok().as_deref(),
             HostOs::current(),
             terminal_context().brand,
         )

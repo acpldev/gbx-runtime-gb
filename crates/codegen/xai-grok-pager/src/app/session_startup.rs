@@ -342,18 +342,19 @@ pub fn chat_mode_flag_conflict(
 /// Env: enable local workspace without CLI flags (`1`).
 /// Mode defaults to `own` unless `GROK_CHAT_LOCAL_WORKSPACE_MODE` or an attach server id is set.
 #[cfg(feature = "local-workspace")]
-pub const GROK_CHAT_LOCAL_WORKSPACE_ENV: &str = "GROK_CHAT_LOCAL_WORKSPACE";
+pub const GROK_CHAT_LOCAL_WORKSPACE_ENV: &str = "GBX_GROK_CHAT_LOCAL_WORKSPACE";
 #[cfg(feature = "local-workspace")]
-pub const GROK_CHAT_LOCAL_WORKSPACE_CWD_ENV: &str = "GROK_CHAT_LOCAL_WORKSPACE_CWD";
+pub const GROK_CHAT_LOCAL_WORKSPACE_CWD_ENV: &str = "GBX_GROK_CHAT_LOCAL_WORKSPACE_CWD";
 #[cfg(feature = "local-workspace")]
-pub const GROK_CHAT_LOCAL_WORKSPACE_MODE_ENV: &str = "GROK_CHAT_LOCAL_WORKSPACE_MODE";
+pub const GROK_CHAT_LOCAL_WORKSPACE_MODE_ENV: &str = "GBX_GROK_CHAT_LOCAL_WORKSPACE_MODE";
 #[cfg(feature = "local-workspace")]
-pub const GROK_CHAT_LOCAL_WORKSPACE_SERVER_ID_ENV: &str = "GROK_CHAT_LOCAL_WORKSPACE_SERVER_ID";
+pub const GROK_CHAT_LOCAL_WORKSPACE_SERVER_ID_ENV: &str = "GBX_GROK_CHAT_LOCAL_WORKSPACE_SERVER_ID";
 #[cfg(feature = "local-workspace")]
-pub const GROK_CHAT_LOCAL_WORKSPACE_ALLOW_HOME_ENV: &str = "GROK_CHAT_LOCAL_WORKSPACE_ALLOW_HOME";
+pub const GROK_CHAT_LOCAL_WORKSPACE_ALLOW_HOME_ENV: &str =
+    "GBX_GROK_CHAT_LOCAL_WORKSPACE_ALLOW_HOME";
 /// Skip interactive first-run confirm (still prints the banner).
 #[cfg(feature = "local-workspace")]
-pub const GROK_CHAT_LOCAL_WORKSPACE_ACK_ENV: &str = "GROK_CHAT_LOCAL_WORKSPACE_ACK";
+pub const GROK_CHAT_LOCAL_WORKSPACE_ACK_ENV: &str = "GBX_GROK_CHAT_LOCAL_WORKSPACE_ACK";
 /// Startup banner and first-run copy.
 #[cfg(feature = "local-workspace")]
 pub const LOCAL_WORKSPACE_BANNER: &str =
@@ -375,7 +376,7 @@ pub const LOCAL_WORKSPACE_ACK_REQUIRED: &str =
 /// Declared advertised tool ids for attach FS-only check (comma-separated).
 #[cfg(feature = "local-workspace")]
 pub const GROK_CHAT_LOCAL_WORKSPACE_ADVERTISED_TOOLS_ENV: &str =
-    "GROK_CHAT_LOCAL_WORKSPACE_ADVERTISED_TOOLS";
+    "GBX_GROK_CHAT_LOCAL_WORKSPACE_ADVERTISED_TOOLS";
 #[cfg(feature = "local-workspace")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalWorkspaceMode {
@@ -2287,7 +2288,7 @@ mod tests {
     #[tokio::test]
     async fn chat_resume_passthrough_keeps_cwd_collision_refusal() {
         let home = tempfile::tempdir().expect("home tempdir");
-        unsafe { std::env::set_var("GROK_HOME", home.path()) };
+        unsafe { std::env::set_var("GBX_GROK_HOME", home.path()) };
         let cwd = tempfile::tempdir().expect("cwd tempdir");
         let cwd_str = cwd.path().to_string_lossy().to_string();
         let id = uuid::Uuid::new_v4().to_string();

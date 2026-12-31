@@ -485,10 +485,10 @@ impl GrokHomeFixture {
         // loop skips retry sleeps. This open is exclusive; the retry is the
         // actual race fix.
         let _ = WorktreeDb::open(&home);
-        let prev = std::env::var_os("GROK_HOME");
+        let prev = std::env::var_os("GBX_GROK_HOME");
         // SAFETY: the fixture holds the GROK_HOME env lock for its whole
         // lifetime, so no other test thread reads or writes the environment.
-        unsafe { std::env::set_var("GROK_HOME", &home) };
+        unsafe { std::env::set_var("GBX_GROK_HOME", &home) };
         Self {
             _lock: lock,
             prev,
@@ -528,8 +528,8 @@ impl Drop for GrokHomeFixture {
         // other test thread reads or writes the environment during restore.
         unsafe {
             match self.prev.take() {
-                Some(p) => std::env::set_var("GROK_HOME", p),
-                None => std::env::remove_var("GROK_HOME"),
+                Some(p) => std::env::set_var("GBX_GROK_HOME", p),
+                None => std::env::remove_var("GBX_GROK_HOME"),
             }
             if self.touched_grove_env {
                 match self.prev_xdg_data_home.take() {

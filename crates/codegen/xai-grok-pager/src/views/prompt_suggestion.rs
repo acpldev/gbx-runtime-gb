@@ -15,10 +15,10 @@
 
 /// Env override for the whole feature: `GROK_PROMPT_SUGGESTIONS=0/1`.
 /// When unset, the persisted `prompt_suggestions` setting applies.
-pub const PROMPT_SUGGESTIONS_ENV: &str = "GROK_PROMPT_SUGGESTIONS";
+pub const PROMPT_SUGGESTIONS_ENV: &str = "GBX_GROK_PROMPT_SUGGESTIONS";
 
 /// Env override for the model used by the suggestion call: `GROK_PROMPT_SUGGESTIONS_MODEL=<model-id>`.
-pub const PROMPT_SUGGESTIONS_MODEL_ENV: &str = "GROK_PROMPT_SUGGESTIONS_MODEL";
+pub const PROMPT_SUGGESTIONS_MODEL_ENV: &str = "GBX_GROK_PROMPT_SUGGESTIONS_MODEL";
 
 /// Controller for the predicted-next-prompt ghost text.
 #[derive(Debug, Default)]

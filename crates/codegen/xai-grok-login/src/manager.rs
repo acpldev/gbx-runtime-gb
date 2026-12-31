@@ -329,9 +329,9 @@ impl AuthManager {
                 "scope": &scope,
                 "grok_home": grok_home.display().to_string(),
                 "HOME": std::env::var("HOME").unwrap_or_else(|_| "(unset)".into()),
-                "GROK_HOME": std::env::var("GROK_HOME").unwrap_or_else(|_| "(unset)".into()),
-                "GROK_AUTH_PATH": std::env::var("GROK_AUTH_PATH").unwrap_or_else(|_| "(unset)".into()),
-                "GROK_AUTH": match std::env::var("GROK_AUTH") {
+                "GBX_GROK_HOME": std::env::var("GBX_GROK_HOME").unwrap_or_else(|_| "(unset)".into()),
+                "GBX_GROK_AUTH_PATH": std::env::var("GBX_GROK_AUTH_PATH").unwrap_or_else(|_| "(unset)".into()),
+                "GBX_GROK_AUTH": match std::env::var("GBX_GROK_AUTH") {
                     Err(_) => "(unset)",
                     Ok(_) if !Distribution::current().allows(Capability::AccountLogin) => "(ignored)",
                     Ok(_) => "(set)",
@@ -341,7 +341,7 @@ impl AuthManager {
         let path = auth_json_path(grok_home);
         let inline_auth = Distribution::current()
             .allows(Capability::AccountLogin)
-            .then(|| std::env::var("GROK_AUTH").ok())
+            .then(|| std::env::var("GBX_GROK_AUTH").ok())
             .flatten();
         if let Some(inline_json) = inline_auth {
             if let Ok(auth) = serde_json::from_str::<GrokAuth>(&inline_json) {

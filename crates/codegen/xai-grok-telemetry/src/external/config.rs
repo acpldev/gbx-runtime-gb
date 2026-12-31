@@ -38,7 +38,7 @@ impl OtlpTransport {
 /// Master switch env var.
 /// Deliberately *not* `GROK_ENABLE_TELEMETRY`: that is a word-order typo away from `GROK_TELEMETRY_ENABLED` (product events/Mixpanel mode).
 /// The two vars control data flowing in opposite directions (to xAI vs. to the customer's collector).
-pub const ENV_MASTER_SWITCH: &str = "GROK_EXTERNAL_OTEL";
+pub const ENV_MASTER_SWITCH: &str = "GBX_GROK_EXTERNAL_OTEL";
 
 /// Exporter selection for one signal (`OTEL_METRICS_EXPORTER` / `OTEL_LOGS_EXPORTER`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

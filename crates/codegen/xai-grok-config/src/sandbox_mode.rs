@@ -3,7 +3,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// Environment override for the mode, above every config file.
-pub const SANDBOX_MODE_ENV: &str = "GROK_SANDBOX_MODE";
+pub const SANDBOX_MODE_ENV: &str = "GBX_GROK_SANDBOX_MODE";
 
 /// Rollout mode of the per-command sandbox. Resolved per workspace by [`SandboxMode::resolve`]:
 /// `GROK_SANDBOX_MODE`, then the remote rollout switch, then `<grok_home>/workspaced.toml`, then

@@ -7,7 +7,11 @@
 )]
 #![deny(clippy::indexing_slicing)]
 mod registry;
-pub use registry::{FIRST_PARTY_CREDENTIAL_ENV_VARS, env_bool, env_string};
+pub use registry::{
+    DEFAULT_BUILTIN_MCP_NAME, FIRST_PARTY_CREDENTIAL_ENV_VARS, GBX_BUILTIN_MCP_NAME_ENV,
+    GBX_BUILTIN_MCP_URL_ENV, GBX_NO_COMPUTER_USE_ENV, builtin_mcp_name, builtin_mcp_url,
+    computer_use_disabled, env_bool, env_string, gbx_env_name, var, var_os,
+};
 /// The endpoint set for one backend environment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GrokBuildEndpoints {
@@ -49,7 +53,7 @@ impl GrokBuildEnvironment {
     }
     fn env_prefix(&self) -> &'static str {
         match self {
-            GrokBuildEnvironment::Production => "GROK_PRODUCTION",
+            GrokBuildEnvironment::Production => "GBX_GROK_PRODUCTION",
         }
     }
     /// Compiled endpoint set for this environment (production by default).
@@ -178,17 +182,17 @@ impl Drop for EnvVarGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// The env-var prefixes are an operator interface; do not rename.
+    /// The env-var prefixes are isolated under GBX_ to avoid colliding with official `grok`.
     #[test]
     fn test_env_prefix() {
         assert_eq!(
             GrokBuildEnvironment::Production.env_prefix(),
-            "GROK_PRODUCTION"
+            "GBX_GROK_PRODUCTION"
         );
     }
     #[test]
     fn env_var_guard_set_value_updates_then_restores_on_drop() {
-        const KEY: &str = "XAI_GROK_ENV_VAR_GUARD_SET_VALUE_PROBE";
+        const KEY: &str = "GBX_XAI_GROK_ENV_VAR_GUARD_SET_VALUE_PROBE";
         let before = std::env::var(KEY).ok();
         {
             let guard = EnvVarGuard::set(KEY, "initial");
@@ -228,7 +232,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "this thread already holds a live guard")]
     fn env_var_guard_rejects_a_second_guard_on_the_same_thread() {
-        const KEY: &str = "XAI_GROK_ENV_VAR_GUARD_REENTRANCY_PROBE";
+        const KEY: &str = "GBX_XAI_GROK_ENV_VAR_GUARD_REENTRANCY_PROBE";
         let _first = EnvVarGuard::set(KEY, "first");
         let _second = EnvVarGuard::set(KEY, "second");
     }

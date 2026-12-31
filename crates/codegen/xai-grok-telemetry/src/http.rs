@@ -9,10 +9,10 @@ pub use xai_grok_sampler::OriginClientInfo;
 /// Returns `None` when `GROK_CLIENT_NAME` is unset.
 /// This is a free function rather than an inherent method because the type lives in another crate.
 pub fn origin_client_info_from_env() -> Option<OriginClientInfo> {
-    std::env::var("GROK_CLIENT_NAME")
+    std::env::var("GBX_GROK_CLIENT_NAME")
         .ok()
         .map(|product| OriginClientInfo {
             product,
-            version: std::env::var("GROK_CLIENT_VERSION").ok(),
+            version: std::env::var("GBX_GROK_CLIENT_VERSION").ok(),
         })
 }

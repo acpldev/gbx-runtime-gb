@@ -34,7 +34,7 @@ mod inner {
     use super::TARGET;
     use xai_grok_config::grok_home;
 
-    const ENV_MEMORY_LOG: &str = "GROK_MEMORY_LOG";
+    const ENV_MEMORY_LOG: &str = "GBX_GROK_MEMORY_LOG";
 
     static LOG_GUARD: std::sync::OnceLock<
         Mutex<Option<tracing_appender::non_blocking::WorkerGuard>>,

@@ -38,7 +38,7 @@ pub(crate) const DEFAULT_CONN_MAX_INFLIGHT: usize = 256;
 pub(crate) const DEFAULT_ADMISSION_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Ops-tunable override for the process-wide global cap (Helm `env:`).
-const GLOBAL_MAX_INFLIGHT_ENV: &str = "XAI_TOOL_SERVER_GLOBAL_MAX_INFLIGHT";
+const GLOBAL_MAX_INFLIGHT_ENV: &str = "GBX_XAI_TOOL_SERVER_GLOBAL_MAX_INFLIGHT";
 
 /// Inflight-gauge scope labels, in acquisition order. A held [`AdmitGuard`]
 /// counts against all three.

@@ -142,7 +142,7 @@ fn feature_enabled_for_build(remote: Option<&RemoteSettings>, is_local_build: bo
             .and_then(|v| v.as_bool())
     };
 
-    BoolFlag::env("GROK_FOLDER_TRUST")
+    BoolFlag::env("GBX_GROK_FOLDER_TRUST")
         .config(flag(user.as_ref()))
         .managed(flag(managed.as_ref()))
         .feature_flag(remote.and_then(|r| r.folder_trust_enabled))

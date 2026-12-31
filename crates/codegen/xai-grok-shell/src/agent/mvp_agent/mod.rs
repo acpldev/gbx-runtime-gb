@@ -602,7 +602,7 @@ fn announcements_push_payload(
 /// Override with `GROK_ANNOUNCEMENTS_REFRESH_INTERVAL_SECS`.
 /// Clamped to at least 1s: `tokio::time::interval` panics on a zero period.
 fn announcements_refresh_interval() -> std::time::Duration {
-    if let Ok(s) = std::env::var("GROK_ANNOUNCEMENTS_REFRESH_INTERVAL_SECS")
+    if let Ok(s) = std::env::var("GBX_GROK_ANNOUNCEMENTS_REFRESH_INTERVAL_SECS")
         && let Ok(secs) = s.parse::<u64>()
     {
         return std::time::Duration::from_secs(secs.max(1));
@@ -1136,7 +1136,7 @@ pub(crate) fn resolve_subagent_rate_limit_max_attempts(
 }
 pub(crate) fn subagent_rate_limit_max_attempts_env() -> Option<u32> {
     parse_subagent_rate_limit_max_attempts(
-        std::env::var("GROK_SUBAGENT_RATE_LIMIT_MAX_ATTEMPTS").ok().as_deref(),
+        std::env::var("GBX_GROK_SUBAGENT_RATE_LIMIT_MAX_ATTEMPTS").ok().as_deref(),
     )
 }
 /// Empty is unset; an invalid value (non-numeric, negative, or overflowing `u32`) is ignored with one warning per spawn.

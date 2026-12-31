@@ -4378,7 +4378,7 @@ fn classify_drain_outcome(
 /// The SIGTERM drain budget from `GROK_WORKSPACE_TERMINATION_GRACE_MS` (default [`DEFAULT_TERMINATION_GRACE_MS`]).
 /// The hub-evict path uses the hub-provided `grace_period_ms` instead.
 pub fn termination_grace_from_env() -> std::time::Duration {
-    grace_budget_from_raw(std::env::var("GROK_WORKSPACE_TERMINATION_GRACE_MS").ok())
+    grace_budget_from_raw(std::env::var("GBX_GROK_WORKSPACE_TERMINATION_GRACE_MS").ok())
 }
 /// Pure parse of the termination-grace env value: a positive integer ms wins, anything else (absent, unparseable, zero) falls back to the default.
 fn grace_budget_from_raw(raw: Option<String>) -> std::time::Duration {
@@ -4390,7 +4390,7 @@ fn grace_budget_from_raw(raw: Option<String>) -> std::time::Duration {
 }
 /// Path of the preStop drain marker (`GROK_WORKSPACE_DRAINING_FILE` or [`DEFAULT_DRAINING_FILE`]).
 fn draining_file_path() -> std::path::PathBuf {
-    std::env::var("GROK_WORKSPACE_DRAINING_FILE")
+    std::env::var("GBX_GROK_WORKSPACE_DRAINING_FILE")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| std::path::PathBuf::from(DEFAULT_DRAINING_FILE))
 }
@@ -4556,10 +4556,10 @@ pub(crate) async fn build_local_workspace(
             workspace_home.display()
         ))
     })?;
-    let api_base_url = std::env::var("GROK_CLI_CHAT_PROXY_BASE_URL")
+    let api_base_url = std::env::var("GBX_GROK_CLI_CHAT_PROXY_BASE_URL")
         .unwrap_or_else(|_| "https://cli-chat-proxy.grok.com/v1".to_string());
     let data_collection_disabled =
-        std::env::var("GROK_WORKSPACE_DATA_COLLECTION_DISABLED").as_deref() != Ok("false");
+        std::env::var("GBX_GROK_WORKSPACE_DATA_COLLECTION_DISABLED").as_deref() != Ok("false");
     let mut factory = host_kind.session_context_factory(auth.clone(), api_base_url.clone());
     if crate::session::tool_config::tool_state_enabled() {
         factory = factory.with_tool_state_home(workspace_home.clone());
@@ -4599,15 +4599,15 @@ pub(crate) async fn build_local_workspace(
     ws_config.tool_approval = crate::permission::approval_gate_for(host_kind);
     ws_config.host_kind = host_kind;
     ws_config.sandbox = sandbox;
-    if let Ok(dir) = std::env::var("GROK_WORKSPACE_SERVER_SKILLS_DIR")
+    if let Ok(dir) = std::env::var("GBX_GROK_WORKSPACE_SERVER_SKILLS_DIR")
         && !dir.is_empty()
     {
         ws_config.skills_config.server_skill_dirs = vec![dir];
     }
-    if let Ok(dir) = std::env::var("GROK_WORKSPACE_BUNDLED_SKILLS_DIR")
+    if let Ok(dir) = std::env::var("GBX_GROK_WORKSPACE_BUNDLED_SKILLS_DIR")
         && !dir.is_empty()
     {
-        let allowlist = std::env::var("GROK_WORKSPACE_BUNDLED_SKILLS_ALLOWLIST").ok();
+        let allowlist = std::env::var("GBX_GROK_WORKSPACE_BUNDLED_SKILLS_ALLOWLIST").ok();
         ws_config
             .skills_config
             .ignore
@@ -4680,7 +4680,7 @@ pub(crate) async fn build_local_workspace(
 }
 /// Resolve `$GROK_WORKSPACE_HOME`, the workspace-owned on-disk state root. `<grok_home>/workspace`, where `<grok_home>` honours `$GROK_HOME` and otherwise falls back to `~/.grok` (see [`xai_grok_config::grok_home`]).
 pub fn resolve_workspace_home() -> std::path::PathBuf {
-    if let Ok(p) = std::env::var("GROK_WORKSPACE_HOME")
+    if let Ok(p) = std::env::var("GBX_GROK_WORKSPACE_HOME")
         && !p.trim().is_empty()
     {
         return std::path::PathBuf::from(p);
@@ -4727,14 +4727,14 @@ fn bundled_allowlist_ignore_dirs(dir: &str, allowlist: Option<&str>) -> Vec<Stri
 /// Whether per-session `events.jsonl` recording is enabled (`GROK_WORKSPACE_EVENTS_ENABLED=true`). Any other value (including unset) keeps the legacy behaviour.
 /// [`WorkspaceShared::session_event_writer`] hands back [`EventWriter::noop()`](xai_grok_session_events::EventWriter::noop).
 fn events_enabled() -> bool {
-    std::env::var("GROK_WORKSPACE_EVENTS_ENABLED").as_deref() == Ok("true")
+    std::env::var("GBX_GROK_WORKSPACE_EVENTS_ENABLED").as_deref() == Ok("true")
 }
 /// Watchdog for awaiting enqueue outcomes when answering an `After` turn hook.
 /// MUST undercut the requester's 10s hook deadline or the reply (and its ack) arrives after the requester gave up.
 /// Default 8s; override via `GROK_WORKSPACE_AFTER_TURN_WATCHDOG_MS` (malformed values fall back).
 fn after_turn_watchdog() -> std::time::Duration {
     const DEFAULT_MS: u64 = 8_000;
-    let ms = std::env::var("GROK_WORKSPACE_AFTER_TURN_WATCHDOG_MS")
+    let ms = std::env::var("GBX_GROK_WORKSPACE_AFTER_TURN_WATCHDOG_MS")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(DEFAULT_MS);
@@ -4743,7 +4743,7 @@ fn after_turn_watchdog() -> std::time::Duration {
 /// Whether per-session `workspace_tool_definitions.json` emission is enabled (`GROK_WORKSPACE_TOOL_DEFS_ENABLED=true`).
 /// Any other value keeps legacy behaviour.
 fn tool_defs_enabled() -> bool {
-    std::env::var("GROK_WORKSPACE_TOOL_DEFS_ENABLED").as_deref() == Ok("true")
+    std::env::var("GBX_GROK_WORKSPACE_TOOL_DEFS_ENABLED").as_deref() == Ok("true")
 }
 /// Debounce window for `ToolsChanged`-driven re-emission: at most one re-emit per session per window.
 pub(crate) const TOOL_DEFS_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(5);
