@@ -166,6 +166,8 @@ pub struct CreditsInfo {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionModelUsage {
     #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
     pub model: String,
     #[serde(default)]
     pub input_tokens: i64,
@@ -979,6 +981,25 @@ pub fn format_usage_summary_text(resp: &UsageResponse) -> String {
     lines.join("\n")
 }
 
+/// Format a token count compactly (`1.5M`, `63.5K`, `850`).
+pub fn format_tokens_compact(n: i64) -> String {
+    format_tokens(n)
+}
+
+/// Format a per-model usage label as `<provider> / <model>` when `provider` is
+/// present, falling back to `<model>` when `provider` is empty.
+pub fn format_session_model_label(m: &SessionModelUsage) -> String {
+    let provider = m.provider.trim();
+    let model = m.model.trim();
+    if provider.is_empty() {
+        model.to_string()
+    } else if model.is_empty() {
+        provider.to_string()
+    } else {
+        format!("{provider} / {model}")
+    }
+}
+
 /// Format cumulative proxy-measured token usage for this session, if any requests ran.
 pub fn format_session_usage_text(resp: &UsageResponse) -> Option<String> {
     let s = &resp.session;
@@ -996,7 +1017,7 @@ pub fn format_session_usage_text(resp: &UsageResponse) -> Option<String> {
     for m in &s.models {
         lines.push(format!(
             "  {} ({} reqs): {} in / {} out (cache r:{} w:{})",
-            m.model,
+            format_session_model_label(m),
             m.requests,
             format_tokens(m.input_tokens),
             format_tokens(m.output_tokens),
@@ -1214,6 +1235,51 @@ mod tests {
         assert!(
             summary.contains("Add-on Credits: 0 / 1,500 (0% used) · 1,500 left"),
             "summary was:\n{summary}"
+        );
+    }
+
+    #[test]
+    fn session_usage_renders_provider_slash_model_and_falls_back_when_empty() {
+        let raw = r#"{
+            "provider": {"name": "cc", "protocol": "openai-chat"},
+            "session": {
+                "models": [
+                    {
+                        "provider": "qoder-yuwenhaibo@foxmail.com",
+                        "model": "DeepSeek-Flash",
+                        "input_tokens": 63500,
+                        "output_tokens": 2000,
+                        "cache_read_tokens": 118500,
+                        "cache_write_tokens": 0,
+                        "requests": 4
+                    },
+                    {
+                        "model": "deepseek-v4.1-flash",
+                        "input_tokens": 10000,
+                        "output_tokens": 500,
+                        "cache_read_tokens": 0,
+                        "cache_write_tokens": 0,
+                        "requests": 1
+                    }
+                ],
+                "total_input_tokens": 73500,
+                "total_output_tokens": 2500,
+                "total_cache_read_tokens": 118500,
+                "total_cache_write_tokens": 0,
+                "total_requests": 5
+            }
+        }"#;
+        let parsed: UsageResponse = serde_json::from_str(raw).unwrap();
+        let summary = format_usage_summary_text(&parsed);
+        assert!(
+            summary.contains(
+                "  qoder-yuwenhaibo@foxmail.com / DeepSeek-Flash (4 reqs): 63.5K in / 2.0K out (cache r:118.5K w:0)"
+            ),
+            "missing provider/model row:\n{summary}"
+        );
+        assert!(
+            summary.contains("  deepseek-v4.1-flash (1 reqs): 10.0K in / 500 out (cache r:0 w:0)"),
+            "missing fallback model row:\n{summary}"
         );
     }
 
