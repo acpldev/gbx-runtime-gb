@@ -42,17 +42,28 @@ Triggered by pushing a `v*` tag (or manually via `workflow_dispatch` for a
 dry-run build on a branch):
 
 1. **Validate & pre-flight** (`prepare` + `verify`): validates the tag against
-   upstream's base version, checks script syntax/formatting, and tests
-   `xai-grok-version` with `GROK_VERSION` stamped.
-2. **Native builds** (`build`): builds four targets via `scripts/build-runtime.sh`:
-   - `darwin-amd64` (`x86_64-apple-darwin`) and `darwin-arm64` (`aarch64-apple-darwin`) on `macos-15-intel`
-   - `linux-amd64` (`x86_64-unknown-linux-gnu`) on `ubuntu-latest`
-   - `linux-arm64` (`aarch64-unknown-linux-gnu`, portable `target-cpu=generic`) on `ubuntu-24.04-arm`
+   upstream's base version, lints `scripts/build-runtime.sh` and
+   `scripts/upload-darwin-release.sh` (`bash -n` and `shellcheck`), checks
+   formatting, and tests `xai-grok-version` with `GROK_VERSION` stamped.
+2. **Native builds** (split into two independent jobs via `scripts/build-runtime.sh`):
+   - **`build-linux` (blocking)**: builds required Linux targets (120 min timeout):
+     - `linux-amd64` (`x86_64-unknown-linux-gnu`) on `ubuntu-latest`
+     - `linux-arm64` (`aarch64-unknown-linux-gnu`, portable `target-cpu=generic`) on `ubuntu-24.04-arm`
+   - **`build-darwin` (optional best-effort)**: builds macOS targets in parallel
+     on `macos-latest` (`continue-on-error: true`, 90 min timeout):
+     - `darwin-arm64` (`aarch64-apple-darwin`)
+     - `darwin-amd64` (`x86_64-apple-darwin`)
    Each binary is checked with `file` and `gzip -t`, and native host builds are
    smoke-tested with `--version` to verify the stamped version and commit SHA.
-3. **Publish** (`release`, tag pushes only): verifies all four archives and
-   checksums, generates `SHA256SUMS` and `manifest.json`, includes `LICENSE` and
-   `THIRD-PARTY-NOTICES`, and creates (or updates on re-run) the GitHub Release.
+3. **Publish** (`release`, tag pushes only): depends on `prepare`, `verify`,
+   `build-linux`, and `build-darwin`, and runs whenever `prepare`, `verify`,
+   and `build-linux` succeed (so macOS hosted-runner acquisition or build
+   failures never block publishing Linux assets). Strictly verifies the required
+   Linux archives and any optional macOS archives that succeeded, generates
+   `SHA256SUMS` and `manifest.json`, includes `LICENSE` and
+   `THIRD-PARTY-NOTICES`, notes any skipped macOS platforms in the release body
+   with the local upload command, and creates (or updates on re-run) the GitHub
+   Release.
 
 ## Cutting a Release
 
@@ -92,6 +103,26 @@ Every GitHub Release attaches assets compatible with `gbx` (`internal/grokbundle
 ```bash
 RUNTIME_VERSION=1.0.45-1 OUTPUT=dist/gbx-runtime-darwin-arm64 bash scripts/build-runtime.sh
 ```
+
+## Supplementing macOS Assets Locally
+
+If `build-darwin` fails or times out in GitHub Actions, build and attach the
+missing macOS binaries to the existing GitHub Release from a local macOS
+machine:
+
+```bash
+# Build and upload both darwin-arm64 and darwin-amd64 (default)
+scripts/upload-darwin-release.sh v1.0.45-1
+
+# Or upload specific target(s) only
+scripts/upload-darwin-release.sh v1.0.45-1 darwin-arm64
+```
+
+`scripts/upload-darwin-release.sh` builds each target via
+`scripts/build-runtime.sh`, verifies the Mach-O architecture, gzip integrity,
+version stamp, and SHA-256 digest, merges the new entries into the release's
+existing `manifest.json` and `SHA256SUMS` (preserving Linux assets), and
+uploads all updated assets with `gh release upload --clobber`.
 
 ## Syncing Upstream `xai-org/grok-build`
 
