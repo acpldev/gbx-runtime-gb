@@ -45,7 +45,7 @@ dry-run build on a branch):
    upstream's base version, checks script syntax/formatting, and tests
    `xai-grok-version` with `GROK_VERSION` stamped.
 2. **Native builds** (`build`): builds four targets via `scripts/build-runtime.sh`:
-   - `darwin-arm64` (`aarch64-apple-darwin`) and `darwin-amd64` (`x86_64-apple-darwin`) on `macos-latest`
+   - `darwin-arm64` (`aarch64-apple-darwin`) and `darwin-amd64` (`x86_64-apple-darwin`) on `macos-15`
    - `linux-amd64` (`x86_64-unknown-linux-gnu`) on `ubuntu-latest`
    - `linux-arm64` (`aarch64-unknown-linux-gnu`, portable `target-cpu=generic`) on `ubuntu-24.04-arm`
    Each binary is checked with `file` and `gzip -t`, and native host builds are

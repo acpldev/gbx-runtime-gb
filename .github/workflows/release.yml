@@ -132,7 +132,7 @@ jobs:
     timeout-minutes: 180
     env:
       # Space-separated target=asset pairs built on this runner. Both macOS
-      # targets share one macos-latest runner because macOS runner capacity
+      # targets share one macos-15 runner because macOS runner capacity
       # is scarce and one acquired machine beats two queued ones.
       BUILDS: ${{ matrix.builds }}
       RUNTIME_VERSION: ${{ needs.prepare.outputs.version }}
@@ -142,7 +142,7 @@ jobs:
       matrix:
         include:
           - name: darwin
-            runner: macos-latest
+            runner: macos-15
             builds: aarch64-apple-darwin=gbx-runtime-darwin-arm64 x86_64-apple-darwin=gbx-runtime-darwin-amd64
           - name: linux-amd64
             runner: ubuntu-latest
