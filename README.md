@@ -63,7 +63,7 @@ with an official `grok` installation on the same machine:
 | # | Area | Restricted Modules, Commands & UI | Blocked Official Endpoints / Services | Replacement / `gbx` Behavior |
 |---|---|---|---|---|
 | 1 | **Feedback & ratings** | [`xai-grok-feedback`](crates/codegen/xai-grok-feedback), pager & shell `/feedback` ([`BuiltinGate::Feedback`](crates/codegen/xai-grok-shell/src/session/slash_commands.rs), [`FeedbackManager`](crates/codegen/xai-grok-shell/src/session/feedback_manager.rs)), inline feedback popups, Command Palette `Send Feedback` | `cli-chat-proxy.grok.com/v1/feedback*` | Disabled under `Distribution::GBX` (`Capability::Telemetry` withheld); `/feedback` is never advertised or intercepted and never writes local `feedback.jsonl`. |
-| 2 | **xAI Billing, Usage & SuperGrok CTAs** | `x.ai/billing`, `grok.com/supergrok` upgrade banners, `/usage manage` | `x.ai/billing`, `grok.com/supergrok` | Replaced by local `gbx` loopback `GET /gbx/v1/usage` (active provider plan, live quotas/credits, authoritative proxy token totals, and proxy log path). |
+| 2 | **xAI Billing, Usage & SuperGrok CTAs** | `x.ai/billing`, `grok.com/supergrok` upgrade banners, `/usage manage` | `x.ai/billing`, `grok.com/supergrok` | Replaced by local `gbx` loopback `GET /gbx/v1/usage` (active provider plan, live quotas/credits, transport status, and proxy log path) combined with runtime-native `UsageLedger` / `PromptUsage` token accounting. |
 | 3 | **Self-updater & online changelog** | [`xai-grok-update/src/auto_update.rs`](crates/codegen/xai-grok-update/src/auto_update.rs), [`xai-grok-shell-base/src/util/changelog.rs`](crates/codegen/xai-grok-shell-base/src/util/changelog.rs), `/release-notes`, welcome screen `Changelog` | `storage.googleapis.com/grok-build-public-artifacts/cli`, `x.ai/cli/changelogs` | Self-updater & online changelog disabled (`Capability::RemoteFetch` withheld); `update` reports that updates are managed solely by `gbx`, preventing closed-source upstream binaries from overwriting the runtime. |
 | 4 | **Remote cloud config, policies, announcements & promos** | [`xai-grok-cloud-config`](crates/codegen/xai-grok-cloud-config), [`xai-grok-announcements`](crates/codegen/xai-grok-announcements), `/announcements` | `cli-chat-proxy.grok.com/v1/settings`, `/deployment/config`, `x.ai/promo` | Withheld via `Distribution::GBX` (`Capability::RemoteFetch`); runtime reads only local config and `gbx`-injected overlays. |
 | 5 | **Built-in xAI telemetry, error reporting & Mixpanel** | [`xai-grok-telemetry`](crates/codegen/xai-grok-telemetry), [`xai-mixpanel`](crates/codegen/xai-mixpanel), Sentry / crash reporting, trace uploads | `cli-chat-proxy.grok.com/v1/traces`, `api.mixpanel.com` | Withheld via `Capability::Telemetry` & `Capability::ErrorReporting`; built-in xAI telemetry stays off (user-configured external OTLP remains opt-in). |
@@ -83,7 +83,11 @@ upstream-aligned open-source baseline).
 
 - **Strict `GBX_` env isolation** ([`xai-grok-env`](crates/codegen/xai-grok-env/src/registry.rs)):
   all runtime `GROK_*` and `XAI_*` variables are mapped to `GBX_GROK_*` /
-  `GBX_XAI_*` with no fallback to unprefixed names.
+  `GBX_XAI_*` with no fallback to unprefixed names (including
+  `GBX_PROVIDER_NAME` for initial turn-1 provider attribution,
+  `GBX_GROK_DEBUG_LOG=<path>` for paired runtime debug logs when `gbx` runs in
+  debug mode, and `GBX_GROK_TEST_OPEN_URL_FILE` for browser-free test
+  isolation).
 - **Isolated runtime home** ([`xai-dirs`](crates/codegen/xai-dirs/src/lib.rs),
   [`xai-grok-config/src/paths.rs`](crates/codegen/xai-grok-config/src/paths.rs)):
   defaults to `~/.gbx/runtime`, overridable via `GBX_GROK_HOME` (set by `gbx`
@@ -107,10 +111,10 @@ upstream credentials):
 | Command / Surface | Control Endpoint | Behavior |
 |---|---|---|
 | `/provider <provider> [model] [effort] [--save]` (alias `/p`) | `GET /gbx/v1/providers`, `POST /gbx/v1/provider/switch` | 3-stage interactive chained picker (**Pick provider** → **Pick model** → **Pick reasoning effort**) for live in-session hot-switching without restarting; displays human-facing model names and optional provider-advertised credit multipliers (`0.3×`, `2×`, `8×`, `0× (free)` for Qoder/Kiro; omitted when absent; also in `/model` and `/helper-model`). |
-| `/usage` & `/session-info` | `GET /gbx/v1/usage[?refresh=1]` | Renders provider plan, live quotas/credits (Qoder Plan/Team & Add-on credits, OpenRouter, NewAPI/OneAPI, custom quota URLs, manual `usage:` budgets), status-bar quota & prompt cache hit pills (`cache N%` / `缓存 N%`), authoritative proxy token totals, and proxy log path; `/session-info` appends `Provider`, `Plan`, `Cache Hit`, and `GBX Proxy Log`. |
+| `/usage` & `/session-info` | `GET /gbx/v1/usage[?refresh=1]` + runtime `UsageLedger` / `PromptUsage` | Combines provider plan, live quotas/credits (Qoder Plan/Team & Add-on credits, OpenRouter, NewAPI/OneAPI, custom quota URLs, manual `usage:` budgets), and proxy log path from `gbx` with **runtime-native** provider-attributed (`<provider> / <wrapped_display_model>`) token totals and prompt cache hit % computed directly in `UsageLedger` / `PromptUsage` (zero proxy token interception; drives the status-bar `cache N%` / `缓存 N%` pill and `/session-info` `Cache Hit` field). |
 | `/helper-model [show\|clear\|<role> <model\|clear>\|<model>] [--save]` | `GET`/`POST /gbx/v1/helper-model` | Inspects or updates global and per-role (`summary`, `compact`, `classifier`, `subagent`) helper model bindings live in-session ([`helper_model.rs`](crates/codegen/xai-grok-pager/src/slash/commands/helper_model.rs)). `xai-grok-shell` tags outgoing inference requests with `x-gbx-role` (`main`, `subagent`, `compact`, `summary`, `classifier`) so `gbx` routes side calls automatically. |
-| `/log [on\|off\|info\|debug\|path]` | `GET`/`POST /gbx/v1/log` | Inspects or dynamically toggles live proxy session logging without restarting ([`log.rs`](crates/codegen/xai-grok-pager/src/slash/commands/log.rs); `/transcript` remains canonical for session transcripts). |
-| Live retry/failover spinner & error recovery | `GET /gbx/v1/status` | Polls every 1s **only** while a turn is running (zero idle polling) to surface proxy `retrying` / `switching_account` progress in the turn spinner; on `rate_limit`, `quota_exceeded`, or `auth_expired` turn errors, renders an actionable recovery banner listing ready `suggested_providers` and a `/provider <name>` switch hint. |
+| `/log [on\|off\|info\|debug\|path]` | `GET`/`POST /gbx/v1/log` | Inspects or dynamically toggles live proxy session logging without restarting ([`log.rs`](crates/codegen/xai-grok-pager/src/slash/commands/log.rs); `/transcript` remains canonical for session transcripts). Supports paired runtime debug logging via `GBX_GROK_DEBUG_LOG=<path>` when `gbx` launches in debug mode. |
+| Live retry/failover spinner & error recovery | `GET /gbx/v1/status` | Polls every 1s **only** while a turn is running (zero idle polling) to surface transport-level proxy `retrying` / `switching_account` progress in the turn spinner; on `rate_limit`, `quota_exceeded`, or `auth_expired` turn errors, renders an actionable recovery banner listing ready `suggested_providers` and a `/provider <name>` switch hint. |
 
 ### Context-Window & Modality Switch Guard
 
@@ -137,10 +141,12 @@ upstream credentials):
   `<title> - gbx`), and desktop notifications (`OSC 99` / `OSC 777`).
 - **Unified exit handoff (`GBX_EXIT_META_FILE` / `GBX_RESUME_CMD`)**: writes
   structured exit metadata JSON (`session_id`, `minimal`, `title`,
-  `last_prompt`, `last_response`, `model`, `model_name`) on quit and suppresses
-  duplicate stderr resume lines so `gbx` renders one unified exit summary using
-  wrapped human-facing model names (honoring `GBX_RESUME_CMD`, defaulting to
-  `gbx`).
+  `last_prompt`, `last_response`, `model`, `model_name`, and runtime-tracked
+  `usage` with `input_tokens`, `output_tokens`, `cache_read_tokens`,
+  `cache_write_tokens`, `reasoning_tokens`, `requests`, and per-`(provider, model)`
+  wrapped-name `models[]` entries) on quit and suppresses duplicate stderr
+  resume lines so `gbx` renders one unified exit summary directly from runtime
+  accounting (honoring `GBX_RESUME_CMD`, defaulting to `gbx`).
 
 ### Native ACP 4-Mode, `provider` ConfigOption & `_x.ai/gbx/*` Extensions
 
@@ -239,11 +245,12 @@ scripts/upload-darwin-release.sh v1.0.45-1
 | Path | Contents |
 |------|----------|
 | `crates/codegen/xai-grok-pager-bin` | Composition-root package; builds the `xai-grok-pager` binary |
-| `crates/codegen/xai-grok-pager` | TUI: scrollback, prompt, modals, `gbx_i18n`, `/provider`, `/helper-model`, `/log`, `/usage`, `/session-info`, context guard, exit metadata |
-| `crates/codegen/xai-grok-shell` | Agent runtime, ACP/stdio/headless entry points, native 4-mode/`provider` ACP & `_x.ai/gbx/*` ext methods, `x-gbx-role` tagging, `gbx_control.rs` |
+| `crates/codegen/xai-grok-pager` | TUI: scrollback, prompt, modals, `gbx_i18n`, `/provider`, `/helper-model`, `/log`, runtime-sourced `/usage` & `/session-info`, context guard, exit metadata |
+| `crates/codegen/xai-grok-shell` | Agent runtime, ACP/stdio/headless entry points, native 4-mode/`provider` ACP & `_x.ai/gbx/*` ext methods, `x-gbx-role` tagging, `PromptUsage` attribution, `gbx_control.rs` |
+| `crates/codegen/xai-chat-state` | Session state & `UsageLedger` / `UsageTotals` provider-attributed token accounting |
 | `crates/codegen/xai-grok-agent` | Agent prompt & multi-directory skills loader (`GBX_SKILLS_DIRS`) |
 | `crates/codegen/xai-grok-config` | Configuration layers, paths, `Distribution::GBX` policy, and `GBX_BUILTIN_MCP_URL` auto-loader |
-| `crates/codegen/xai-grok-env` | Isolated `GBX_GROK_*` / `GBX_XAI_*` / `GBX_BUILTIN_MCP_*` / `GBX_LANG` / `GBX_SKILLS_DIRS` registry |
+| `crates/codegen/xai-grok-env` | Isolated `GBX_GROK_*` / `GBX_XAI_*` / `GBX_PROVIDER_NAME` / `GBX_BUILTIN_MCP_*` / `GBX_LANG` / `GBX_SKILLS_DIRS` registry |
 | `crates/codegen/xai-dirs` | Isolated default runtime home (`~/.gbx/runtime` / `GBX_GROK_HOME`) |
 | `crates/codegen/xai-grok-otel` | Optional external OTLP telemetry (`TRACER_NAME = "gbx-runtime"`) |
 | `crates/codegen/xai-grok-tools` | Tool implementations (terminal, file edit, search, …) |
