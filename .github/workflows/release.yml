@@ -99,6 +99,8 @@ jobs:
         run: |
           bash -n scripts/build-runtime.sh
           shellcheck scripts/build-runtime.sh
+          bash -n scripts/upload-darwin-release.sh
+          shellcheck scripts/upload-darwin-release.sh
           cargo fmt --all -- --check
 
   verify:
@@ -129,12 +131,14 @@ jobs:
     name: Build ${{ matrix.name }}
     needs: prepare
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 180
+    continue-on-error: ${{ matrix.allow_failure }}
+    timeout-minutes: ${{ matrix.timeout_minutes }}
     env:
-      # Space-separated target=asset pairs built on this runner. Both macOS
-      # targets share one macos-15-intel runner: GitHub's hosted macOS arm64
-      # pool frequently hits capacity timeouts, while Intel macOS uses a separate
-      # pool and Apple's universal SDK cross-compiles aarch64-apple-darwin.
+      # Space-separated target=asset pairs built on this runner.
+      # macOS targets run in parallel on macos-latest as best-effort jobs so
+      # macOS runner capacity issues do not block Linux releases; missing
+      # darwin assets can be built and uploaded locally via
+      # scripts/upload-darwin-release.sh.
       BUILDS: ${{ matrix.builds }}
       RUNTIME_VERSION: ${{ needs.prepare.outputs.version }}
       SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
@@ -142,15 +146,26 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: darwin
-            runner: macos-15-intel
-            builds: x86_64-apple-darwin=gbx-runtime-darwin-amd64 aarch64-apple-darwin=gbx-runtime-darwin-arm64
+          - name: darwin-arm64
+            runner: macos-latest
+            builds: aarch64-apple-darwin=gbx-runtime-darwin-arm64
+            allow_failure: true
+            timeout_minutes: 90
+          - name: darwin-amd64
+            runner: macos-latest
+            builds: x86_64-apple-darwin=gbx-runtime-darwin-amd64
+            allow_failure: true
+            timeout_minutes: 90
           - name: linux-amd64
             runner: ubuntu-latest
             builds: x86_64-unknown-linux-gnu=gbx-runtime-linux-amd64
+            allow_failure: false
+            timeout_minutes: 120
           - name: linux-arm64
             runner: ubuntu-24.04-arm
             builds: aarch64-unknown-linux-gnu=gbx-runtime-linux-arm64
+            allow_failure: false
+            timeout_minutes: 120
     steps:
       - uses: actions/checkout@v5
 
@@ -307,34 +322,36 @@ jobs:
           merge-multiple: true
 
       - name: Verify assets and generate checksums and manifest
+        id: verify
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
           RUNTIME_VERSION: ${{ needs.prepare.outputs.version }}
           UPSTREAM_VERSION: ${{ needs.prepare.outputs.upstream_version }}
           UPSTREAM_SOURCE_REV: ${{ needs.prepare.outputs.upstream_source_rev }}
         run: |
-          platforms=(darwin-arm64 darwin-amd64 linux-amd64 linux-arm64)
+          required_platforms=(linux-amd64 linux-arm64)
+          optional_platforms=(darwin-arm64 darwin-amd64)
           assets_json='{}'
+          verified_gzs=()
+          missing_platforms=()
 
-          for plat in "${platforms[@]}"; do
-            asset="gbx-runtime-$plat"
-            gz="dist/$asset.gz"
-            sha_file="dist/$asset.gz.sha256"
-            ver_file="dist/$asset.version"
-
-            [[ -s "$gz" && -s "$sha_file" && -s "$ver_file" ]] || {
-              echo "Missing expected release files for $asset" >&2
-              exit 1
-            }
+          verify_platform() {
+            local plat="$1"
+            local asset="gbx-runtime-$plat"
+            local gz="dist/$asset.gz"
+            local sha_file="dist/$asset.gz.sha256"
+            local ver_file="dist/$asset.version"
 
             gzip -t "$gz"
 
+            local got_ver
             got_ver="$(tr -d '[:space:]' < "$ver_file")"
             if [[ "$got_ver" != "$RUNTIME_VERSION" ]]; then
               echo "Version mismatch for $asset: got '$got_ver', want '$RUNTIME_VERSION'" >&2
               exit 1
             fi
 
+            local want_sha got_sha
             want_sha="$(tr -d '[:space:]' < "$sha_file")"
             got_sha="$(sha256sum "$gz" | cut -d' ' -f1)"
             if [[ "$got_sha" != "$want_sha" ]]; then
@@ -342,6 +359,7 @@ jobs:
               exit 1
             fi
 
+            local size
             size="$(stat -c '%s' "$gz")"
             assets_json="$(jq -cn \
               --argjson cur "$assets_json" \
@@ -350,9 +368,39 @@ jobs:
               --arg sha256 "$got_sha" \
               --argjson size "$size" \
               '$cur + {($plat): {file: $file, sha256: $sha256, size: $size}}')"
+            verified_gzs+=("$asset.gz")
+          }
+
+          for plat in "${required_platforms[@]}"; do
+            asset="gbx-runtime-$plat"
+            if [[ ! -s "dist/$asset.gz" || ! -s "dist/$asset.gz.sha256" || ! -s "dist/$asset.version" ]]; then
+              echo "Missing expected required release files for $asset" >&2
+              exit 1
+            fi
+            verify_platform "$plat"
           done
 
-          (cd dist && LC_ALL=C sha256sum gbx-runtime-*.gz > SHA256SUMS)
+          for plat in "${optional_platforms[@]}"; do
+            asset="gbx-runtime-$plat"
+            if [[ -s "dist/$asset.gz" && -s "dist/$asset.gz.sha256" && -s "dist/$asset.version" ]]; then
+              verify_platform "$plat"
+            else
+              echo "::warning::Optional platform $plat build artifacts missing; skipping $asset in release $TAG"
+              rm -f "dist/$asset" "dist/$asset.gz" "dist/$asset.gz.sha256" "dist/$asset.version"
+              missing_platforms+=("$plat")
+            fi
+          done
+
+          echo "missing_platforms=${missing_platforms[*]:-}" >> "$GITHUB_OUTPUT"
+
+          (
+            cd dist
+            sorted_gzs=()
+            while IFS= read -r gz_name; do
+              sorted_gzs+=("$gz_name")
+            done < <(printf '%s\n' "${verified_gzs[@]}" | LC_ALL=C sort)
+            sha256sum "${sorted_gzs[@]}" > SHA256SUMS
+          )
 
           jq -n \
             --arg version "$RUNTIME_VERSION" \
@@ -386,6 +434,7 @@ jobs:
           UPSTREAM_VERSION: ${{ needs.prepare.outputs.upstream_version }}
           UPSTREAM_SOURCE_REV: ${{ needs.prepare.outputs.upstream_source_rev }}
           SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
+          MISSING_PLATFORMS: ${{ steps.verify.outputs.missing_platforms }}
         run: |
           {
             if [[ -f "docs/releases/$TAG.md" ]]; then
@@ -398,6 +447,22 @@ jobs:
           - **Version:** \`$RUNTIME_VERSION\` (\`$TAG\`)
           - **Upstream base:** \`xai-org/grok-build\` \`$UPSTREAM_VERSION\` (\`SOURCE_REV\`: \`$UPSTREAM_SOURCE_REV\`)
           - **Fork commit:** \`$SHORT_SHA\`
+          EOF
+            if [[ -n "$MISSING_PLATFORMS" ]]; then
+              cat <<EOF
+
+          ### Skipped macOS Platforms
+
+          The following optional macOS platform(s) were skipped due to CI build failure: \`$MISSING_PLATFORMS\`.
+
+          To build and upload them locally from macOS (updating \`manifest.json\` and \`SHA256SUMS\`), run:
+
+          \`\`\`bash
+          scripts/upload-darwin-release.sh $TAG $MISSING_PLATFORMS
+          \`\`\`
+          EOF
+            fi
+            cat <<EOF
 
           ### SHA-256 Checksums
 
