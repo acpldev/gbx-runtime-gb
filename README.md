@@ -1,25 +1,25 @@
 # gbx-runtime-gb
 
+Open-source fork of [`xai-org/grok-build`](https://github.com/xai-org/grok-build)
+customized as the terminal and ACP coding agent runtime for
+[`gbx`](https://github.com/acpldev/gbx).
+
 > [!IMPORTANT]
 > **Unofficial Open-Source Fork for `gbx`**
 >
-> `gbx-runtime-gb` is an independent open-source fork of
-> [`xai-org/grok-build`](https://github.com/xai-org/grok-build) customized as
-> the terminal and ACP coding agent runtime for
-> [`gbx`](https://github.com/acpldev/gbx). It is **not** affiliated with,
-> endorsed by, or an official distribution of X.AI LLC (xAI).
->
-> Every release is compiled from this repository's public Rust source (tracking
-> the open-source upstream commit recorded in [`SOURCE_REV`](SOURCE_REV)) —
-> never from closed-source upstream binaries.
+> `gbx-runtime-gb` is an independent open-source project and is **not**
+> affiliated with, endorsed by, or an official distribution of X.AI LLC (xAI).
+> Every release is compiled in public GitHub Actions from this repository's Rust
+> source (tracking the open-source upstream commit in [`SOURCE_REV`](SOURCE_REV))
+> — never from closed-source upstream binaries.
 
 [Versioning](#versioning) ·
-[Disabled & restricted features](#disabled--restricted-upstream-grok-build-features-xai--grok-api-isolation) ·
-[Key customizations](#key-customizations) ·
+[Disabled & Restricted Features](#disabled--restricted-upstream-grok-build-features-xai--grok-api-isolation) ·
+[GBX Capabilities (v1.0.45-1)](#gbx-capabilities-v1045-1) ·
 [Using with gbx](#using-with-gbx) ·
-[Building from source](#building-from-source) ·
+[Building from Source](#building-from-source) ·
 [Release & CI](#release--ci) ·
-[Repository layout](#repository-layout) ·
+[Repository Layout](#repository-layout) ·
 [Development](#development) ·
 [License](#license)
 
@@ -27,34 +27,38 @@
 
 ## Versioning
 
-Release tags follow upstream open-source `xai-org/grok-build`'s base version
-with an optional fork iteration suffix (`<upstream>` or `<upstream>-<fork>`):
+Release tags follow upstream open-source `xai-org/grok-build`'s `MAJOR.MINOR.PATCH`
+base version with an optional fork iteration suffix (`<upstream>` or
+`<upstream>-<fork>`):
 
-- **Upstream-aligned open-source baseline**: `v1.0.45` (runtime version
-  `1.0.45`) — clean build of the open-source `xai-org/grok-build` baseline with
-  reproducible CI/CD packaging and release manifests.
-- **Custom `gbx` fork iterations**: `v1.0.45-1`, `v1.0.45-2`, … (runtime
-  versions `1.0.45-1`, `1.0.45-2`, …) — adds the full `Distribution::GBX`
-  isolation, xAI/Grok official API restrictions, `GBX_` environment/home
-  separation, and `gbx` control-plane/ACP/MCP integrations documented below.
+- **`v1.0.45`** (runtime version `1.0.45`): clean upstream-aligned open-source
+  baseline with reproducible CI/CD packaging and release manifests.
+- **`v1.0.45-1`, `v1.0.45-2`, …** (runtime versions `1.0.45-1`, `1.0.45-2`, …):
+  custom `gbx` fork iterations adding `Distribution::GBX` isolation, xAI/Grok
+  official API restrictions, `GBX_` environment/home separation, loopback
+  control-plane slash commands, native ACP integration, and built-in Streamable
+  HTTP MCP support.
 - When upstream `xai-org/grok-build` publishes a newer open-source release, the
-  base version in `crates/codegen/xai-grok-version/Cargo.toml` advances
-  accordingly (`v1.0.46`, `v1.0.46-1`, …).
+  base version in [`crates/codegen/xai-grok-version/Cargo.toml`](crates/codegen/xai-grok-version/Cargo.toml)
+  advances accordingly (`v1.0.46`, `v1.0.46-1`, …).
 
-CI and [`scripts/build-runtime.sh`](scripts/build-runtime.sh) stamp the full
+CI and [`scripts/build-runtime.sh`](scripts/build-runtime.sh) inject the stamped
 version at compile time via `GROK_VERSION` (without the leading `v`), keeping
-`Cargo.toml` and `Cargo.lock` clean for future upstream merges. See
+`Cargo.toml` and `Cargo.lock` clean for upstream merges. See
 [`docs/release.md`](docs/release.md) for tag validation, release assets, and
 CI/CD details.
+
+---
 
 ## Disabled & Restricted Upstream Grok Build Features (xAI / Grok API Isolation)
 
 Starting in **`v1.0.45-1`**, `gbx-runtime-gb` compiles with
 `Distribution::current() == Distribution::GBX`
-([`crates/codegen/xai-grok-config/src/distribution.rs`](crates/codegen/xai-grok-config/src/distribution.rs))
-so the runtime never phones home to xAI / Grok proprietary cloud services,
-never exposes xAI account/billing prompts, and never collides with an official
-`grok` installation on the same machine:
+([`crates/codegen/xai-grok-config/src/distribution.rs`](crates/codegen/xai-grok-config/src/distribution.rs)),
+withholding `Telemetry`, `ErrorReporting`, `RemoteFetch`, `AccountLogin`,
+`RemoteControl`, and `Voice` so the runtime never phones home to xAI/Grok
+proprietary services, never prompts for xAI login/billing, and never collides
+with an official `grok` installation on the same machine:
 
 | # | Area | Restricted Modules, Commands & UI | Blocked Official Endpoints / Services | Replacement / `gbx` Behavior |
 |---|---|---|---|---|
@@ -66,75 +70,85 @@ never exposes xAI account/billing prompts, and never collides with an official
 | 6 | **xAI official account login, logout & managed connectors** | [`xai-grok-login`](crates/codegen/xai-grok-login), `/login`, `/logout`, managed connector wait screens | `auth.x.ai`, `accounts.x.ai`, `api.x.ai/v1/api-key`, `grok.com/connectors`, xAI Keychain probes | Withheld via `Capability::AccountLogin`; runtime authenticates exclusively with the per-session ephemeral `GBX_XAI_API_KEY` issued by `gbx`. |
 | 7 | **Cloud session sync, sharing, remote workspaces & remote skills** | [`xai-grok-shell/src/remote/`](crates/codegen/xai-grok-shell/src/remote) (`conversations_client.rs`, `workspaces_client.rs`, `skills_client.rs`, `sync.rs`, `pull.rs`), `/share`, Command Palette `Share Session`, Remote Control | `cli-chat-proxy.grok.com`, `code.grok.com`, `grok.com/build/*`, `/rest/skills` | Withheld via `Capability::RemoteControl` & `Distribution::GBX`; sessions stay local under `~/.gbx/sessions` (or `GBX_GROK_HOME`) with zero cloud upload. |
 | 8 | **xAI-proprietary media, voice & online docs** | `/imagine`, `/imagine-video`, `/voice`, `/docs`, Command Palette `How-to Guides` | `api.x.ai/v1/images`, `/videos`, `/stt`, `docs.x.ai` | Removed from TUI builtins & Command Palette (`Capability::Voice`, `Distribution::GBX`); stripped trigger keys are unreserved so user skills with those names are not blocked. |
-| 9 | **Host config, MDM, branding & environment isolation** | [`xai-grok-env`](crates/codegen/xai-grok-env/src/registry.rs), [`xai-dirs`](crates/codegen/xai-dirs/src/lib.rs), [`xai-grok-config/src/paths.rs`](crates/codegen/xai-grok-config/src/paths.rs), [`macos_managed.rs`](crates/codegen/xai-grok-config/src/macos_managed.rs), [`notifications/`](crates/codegen/xai-grok-pager/src/notifications), [`welcome/`](crates/codegen/xai-grok-pager/src/views/welcome) | Unprefixed `GROK_*` / `XAI_*` env vars, `/etc/grok`, macOS `ai.x.grok` MDM | Reads only `GBX_GROK_*` / `GBX_XAI_*`, disables `/etc/grok` & `ai.x.grok` MDM, defaults runtime home to `~/.gbx/runtime` (`GBX_GROK_HOME`), and replaces welcome branding, terminal titles (`gbx` / `<title> - gbx`), and desktop notifications (`OSC 99` / `OSC 777`) with `gbx` / `GBX`. |
+| 9 | **Host config, MDM, branding & environment isolation** | [`xai-grok-env`](crates/codegen/xai-grok-env/src/registry.rs), [`xai-dirs`](crates/codegen/xai-dirs/src/lib.rs), [`xai-grok-config/src/paths.rs`](crates/codegen/xai-grok-config/src/paths.rs), [`macos_managed.rs`](crates/codegen/xai-grok-config/src/macos_managed.rs), [`xai-grok-otel/src/provider.rs`](crates/codegen/xai-grok-otel/src/provider.rs), [`notifications/`](crates/codegen/xai-grok-pager/src/notifications), [`welcome/`](crates/codegen/xai-grok-pager/src/views/welcome) | Unprefixed `GROK_*` / `XAI_*` env vars, `/etc/grok`, macOS `ai.x.grok` MDM | Reads only `GBX_GROK_*` / `GBX_XAI_*`, disables `/etc/grok` & `ai.x.grok` MDM, defaults runtime home to `~/.gbx/runtime` (`GBX_GROK_HOME`), sets OTel tracer to `gbx-runtime`, and replaces welcome branding, terminal titles (`gbx` / `<title> - gbx`), and desktop notifications (`OSC 99` / `OSC 777`) with `gbx` / `GBX`. |
 
-## Key customizations
+---
 
-All customizations below ship starting with **`v1.0.45-1`** (the `v1.0.45` tag
-is the clean upstream-aligned open-source baseline):
+## GBX Capabilities (v1.0.45-1)
 
-### `Distribution::GBX` & xAI service removal
+All capabilities below ship starting with **`v1.0.45-1`** (`v1.0.45` is the clean
+upstream-aligned open-source baseline).
 
-- Compiles with `Distribution::current() == Distribution::GBX`
-  ([`crates/codegen/xai-grok-config/src/distribution.rs`](crates/codegen/xai-grok-config/src/distribution.rs)),
-  withholding `Telemetry`, `ErrorReporting`, `RemoteFetch`, `AccountLogin`,
-  `RemoteControl`, and `Voice` (see the
-  [full restriction matrix above](#disabled--restricted-upstream-grok-build-features-xai--grok-api-isolation)).
-- Removes all 10 xAI-proprietary slash commands (`/feedback`, `/login`,
-  `/logout`, `/share`, `/voice`, `/imagine`, `/imagine-video`,
-  `/announcements`, `/release-notes`, `/docs`) from both pager and shell,
-  unreserving their names for user skills.
-- Disables built-in auto-updates so closed-source upstream binaries never
-  overwrite the pinned open-source runtime (`update` reports that updates are
-  managed by `gbx`).
+### Environment, Home & Multi-Directory Skills Isolation
 
-### Isolated `GBX_` environment & runtime home
+- **Strict `GBX_` env isolation** ([`xai-grok-env`](crates/codegen/xai-grok-env/src/registry.rs)):
+  all runtime `GROK_*` and `XAI_*` variables are mapped to `GBX_GROK_*` /
+  `GBX_XAI_*` with no fallback to unprefixed names.
+- **Isolated runtime home** ([`xai-dirs`](crates/codegen/xai-dirs/src/lib.rs),
+  [`xai-grok-config/src/paths.rs`](crates/codegen/xai-grok-config/src/paths.rs)):
+  defaults to `~/.gbx/runtime`, overridable via `GBX_GROK_HOME` (set by `gbx`
+  to `~/.gbx/grok` with `sessions` symlinked to `~/.gbx/sessions`); `/etc/grok`
+  and macOS `ai.x.grok` MDM are disabled.
+- **Multi-directory skills discovery** ([`xai-grok-agent/src/prompt/skills.rs`](crates/codegen/xai-grok-agent/src/prompt/skills.rs)):
+  reads `GBX_SKILLS_DIRS` (defaulting under `Distribution::GBX` to
+  `~/.gbx/skills`, `~/.agents/skills`, `~/.grok/skills`) with deterministic
+  priority (`project` > `GBX_SKILLS_DIRS` > user config > bundled), clean
+  missing-directory skipping, and skill name deduplication.
+- **OTel tracer identity** ([`xai-grok-otel/src/provider.rs`](crates/codegen/xai-grok-otel/src/provider.rs)):
+  uses `TRACER_NAME = "gbx-runtime"` instead of `"grok-cli"`.
 
-- Every runtime `GROK_*` and `XAI_*` variable is isolated under `GBX_GROK_*` /
-  `GBX_XAI_*` ([`crates/codegen/xai-grok-env/src/registry.rs`](crates/codegen/xai-grok-env/src/registry.rs)),
-  never falling back to unprefixed `GROK_*` or `XAI_*` variables.
-- Default runtime home is `~/.gbx/runtime`
-  ([`crates/codegen/xai-dirs/src/lib.rs`](crates/codegen/xai-dirs/src/lib.rs)),
-  overridable via `GBX_GROK_HOME` (which `gbx` sets to `~/.gbx/grok` with
-  `sessions` symlinked to `~/.gbx/sessions`), and system `/etc/grok` config is
-  disabled — ensuring zero collision with an official `grok` installation on
-  the same machine.
-
-### Loopback control plane (`/usage`, `/session-info`, `/provider`)
+### Loopback Control Plane & In-Session Slash Commands
 
 [`crates/codegen/xai-grok-shell/src/gbx_control.rs`](crates/codegen/xai-grok-shell/src/gbx_control.rs)
-talks to the parent `gbx` process over loopback `GBX_CONTROL_BASE_URL`
-(authenticated with the per-session ephemeral `GBX_XAI_API_KEY`):
+communicates with the parent `gbx` process over loopback `GBX_CONTROL_BASE_URL`
+using the per-session ephemeral bearer key `GBX_XAI_API_KEY` (never real
+upstream credentials):
 
-- **`/usage`** (`GET /gbx/v1/usage[?refresh=1]`): renders provider plan and
-  live quotas/credits (including Qoder Team/Plan & Add-on credits, OpenRouter,
-  NewAPI/OneAPI, custom quota URLs, and manual `usage:` budgets), status-bar
-  credit/quota pills, authoritative proxy session token totals, and the proxy
-  log path.
-- **`/session-info`**: augments session metadata with active `gbx` `Provider`,
-  `Plan`, and `GBX Proxy Log` fields.
-- **`/provider <provider> [model] [effort] [--save]`** (alias `/p`;
-  `GET /gbx/v1/providers`, `POST /gbx/v1/provider/switch`): interactive 3-stage
-  chained picker (**Pick provider** → **Pick model** → **Pick reasoning
-  effort**) for live in-session provider switching without restarting, with
-  optional `--save` persistence.
+| Command / Surface | Control Endpoint | Behavior |
+|---|---|---|
+| `/provider <provider> [model] [effort] [--save]` (alias `/p`) | `GET /gbx/v1/providers`, `POST /gbx/v1/provider/switch` | 3-stage interactive chained picker (**Pick provider** → **Pick model** → **Pick reasoning effort**) for live in-session hot-switching without restarting; displays human-facing model names and optional provider-advertised credit multipliers (`0.3×`, `2×`, `8×`, `0× (free)` for Qoder/Kiro; omitted when absent; also in `/model` and `/helper-model`). |
+| `/usage` & `/session-info` | `GET /gbx/v1/usage[?refresh=1]` | Renders provider plan, live quotas/credits (Qoder Plan/Team & Add-on credits, OpenRouter, NewAPI/OneAPI, custom quota URLs, manual `usage:` budgets), status-bar quota & prompt cache hit pills (`cache N%` / `缓存 N%`), authoritative proxy token totals, and proxy log path; `/session-info` appends `Provider`, `Plan`, `Cache Hit`, and `GBX Proxy Log`. |
+| `/helper-model [show\|clear\|<role> <model\|clear>\|<model>] [--save]` | `GET`/`POST /gbx/v1/helper-model` | Inspects or updates global and per-role (`summary`, `compact`, `classifier`, `subagent`) helper model bindings live in-session ([`helper_model.rs`](crates/codegen/xai-grok-pager/src/slash/commands/helper_model.rs)). `xai-grok-shell` tags outgoing inference requests with `x-gbx-role` (`main`, `subagent`, `compact`, `summary`, `classifier`) so `gbx` routes side calls automatically. |
+| `/log [on\|off\|info\|debug\|path]` | `GET`/`POST /gbx/v1/log` | Inspects or dynamically toggles live proxy session logging without restarting ([`log.rs`](crates/codegen/xai-grok-pager/src/slash/commands/log.rs); `/transcript` remains canonical for session transcripts). |
+| Live retry/failover spinner & error recovery | `GET /gbx/v1/status` | Polls every 1s **only** while a turn is running (zero idle polling) to surface proxy `retrying` / `switching_account` progress in the turn spinner; on `rate_limit`, `quota_exceeded`, or `auth_expired` turn errors, renders an actionable recovery banner listing ready `suggested_providers` and a `/provider <name>` switch hint. |
 
-### Model usage multipliers
+### Context-Window & Modality Switch Guard
 
-- Surfaces optional provider-advertised credit multipliers (`rate_multiplier` /
-  `rate_unit`, formatted as e.g. `0.3×`, `2×`, `8×`, `0× (free)`) in `/model`
-  and `/provider` when provided (such as Qoder or Kiro), and omits them cleanly
-  for models without multipliers.
+- Reads `context_window`, `compact_threshold_pct` (default `0.85`), and
+  `input_modalities` from `/v1/models` and `/gbx/v1/providers` (`ModelOption` /
+  ACP `ModelInfo._meta`).
+- Before executing `/model` or `/provider` switches in an active session,
+  [`crates/codegen/xai-grok-pager/src/views/context_guard.rs`](crates/codegen/xai-grok-pager/src/views/context_guard.rs)
+  checks whether current context tokens reach `context_window * compact_threshold_pct`
+  or whether the session contains images unsupported by the target model.
+- When triggered, opens a 3-choice guard modal: **Compact then switch**
+  (runs `/compact` and automatically executes the switch upon completion),
+  **Switch anyway**, or **Cancel** (skipped silently when safely below threshold
+  or when the target window is unknown).
 
-### Native ACP 4 modes, `provider` ConfigOption & `x.ai/gbx/*` extensions
+### Bilingual TUI (`GBX_LANG`) & GBX Branding
+
+- **Bilingual TUI** ([`crates/codegen/xai-grok-pager/src/gbx_i18n.rs`](crates/codegen/xai-grok-pager/src/gbx_i18n.rs)):
+  reads `GBX_LANG` (`zh` / `en`, English default via `xai_grok_env::is_zh()`)
+  across the welcome screen, Command Palette, `/provider`, `/helper-model`,
+  `/log`, `/usage`, `/session-info`, permission approval actions, context guard
+  modal, and retry/recovery UI.
+- **GBX branding**: welcome chrome, terminal window/tab titles (`gbx` /
+  `<title> - gbx`), and desktop notifications (`OSC 99` / `OSC 777`).
+- **Unified exit handoff (`GBX_EXIT_META_FILE` / `GBX_RESUME_CMD`)**: writes
+  structured exit metadata JSON (`session_id`, `minimal`, `title`,
+  `last_prompt`, `last_response`, `model`, `model_name`) on quit and suppresses
+  duplicate stderr resume lines so `gbx` renders one unified exit summary using
+  wrapped human-facing model names (honoring `GBX_RESUME_CMD`, defaulting to
+  `gbx`).
+
+### Native ACP 4-Mode, `provider` ConfigOption & `_x.ai/gbx/*` Extensions
 
 - Advertises all 4 standard ACP `SessionMode`s (`default`, `auto`, `plan`,
   `bypassPermissions`) and a native `provider` `SessionConfigOption` on
-  `session/new` and `session/load`, allowing IDE hosts (GoLand, Zed, etc.) to
-  switch permission modes and `gbx` providers natively without restarting the
-  worker.
-- Implements ACP extension methods for zero-restart live control and unified
-  usage from `gbx acp` and `gbx serve`:
+  `session/new` and `session/load`, enabling IDE-native permission mode and
+  `gbx` provider switching (GoLand, Zed, etc.) without worker restarts.
+- Implements ACP extension methods for zero-restart control and unified usage:
   - `_x.ai/gbx/reload_provider_models` — refreshes the model catalog, updates
     active session model/effort, and clears stale `unavailable_model` latches
     in-place after a provider switch.
@@ -143,46 +157,38 @@ talks to the parent `gbx` process over loopback `GBX_CONTROL_BASE_URL`
   - `_x.ai/gbx/usage` — returns live `UsageResponse` JSON from
     `GBX_CONTROL_BASE_URL`.
 - Hardened for long-lived persistent ACP worker pools (`gbx serve` / `gbx acp`):
-  maintains per-session mode/permission isolation across multi-session reuse,
-  clears cached catalog prefetch state across provider switches, and handles
-  unknown session IDs without blocking.
+  per-session mode/permission isolation across multi-session reuse, stale
+  catalog prefetch clearing across provider switches, and non-blocking
+  unknown-session handling.
 
-### Built-in Streamable HTTP MCP auto-loader
+### Built-in Streamable HTTP MCP Auto-Loader
 
 - Reads `GBX_BUILTIN_MCP_URL`, `GBX_BUILTIN_MCP_NAME` (default
   `gbx-computer-use`), and `GBX_NO_COMPUTER_USE`
-  ([`crates/codegen/xai-grok-config/src/mcp_servers/builtin_mcp.rs`](crates/codegen/xai-grok-config/src/mcp_servers/builtin_mcp.rs)):
-  automatically registers the parent `gbx` loopback Streamable HTTP MCP server
+  ([`crates/codegen/xai-grok-config/src/mcp_servers/builtin_mcp.rs`](crates/codegen/xai-grok-config/src/mcp_servers/builtin_mcp.rs)).
+- Automatically attaches the parent `gbx` loopback Streamable HTTP MCP server
   (`Authorization: Bearer <GBX_XAI_API_KEY>`, loopback `.no_proxy()`, no
   redirects), deduplicates/overrides any legacy `gbx-computer-use` stdio entry,
   exempts it from untrusted-project filtering, and suppresses `gbx-computer-use`
   when `GBX_NO_COMPUTER_USE` is truthy.
 
-### Unified exit handoff (`GBX_EXIT_META_FILE` / `GBX_RESUME_CMD`)
+---
 
-- When `GBX_EXIT_META_FILE` is set by `gbx`, writes structured exit metadata
-  JSON (`session_id`, `minimal`, `title`, `last_prompt`, `last_response`,
-  `model`, `model_name`) on quit and suppresses duplicate stderr resume lines so
-  `gbx` prints one unified exit footer with wrapped model display names (even
-  after `/model` switches).
-- Reads `GBX_RESUME_CMD` (defaulting to `gbx`) for exit and relaunch resume
-  commands.
-
-## Using with `gbx`
+## Using with gbx
 
 Release builds of [`gbx`](https://github.com/acpldev/gbx) on macOS and Linux
 pin a specific `gbx-runtime-gb` release tag, commit, and archive SHA-256,
 downloading and verifying `gbx-runtime-<os>-<arch>.gz` into
 `~/.gbx/grok/<tag>-<commit>/` automatically on first launch.
 
-To test a locally compiled runtime with `gbx`, override the binary path via
-`GBX_GROK_BIN`:
+To test a locally compiled runtime with `gbx`, point `GBX_GROK_BIN` at your
+built binary:
 
 ```sh
 GBX_GROK_BIN=/path/to/xai-grok-pager gbx
 ```
 
-## Building from source
+## Building from Source
 
 Requirements:
 
@@ -214,36 +220,39 @@ See [`docs/release.md`](docs/release.md) for the full release workflow, tag
 validation rules, CI checks, published assets (`manifest.json`, `SHA256SUMS`,
 `LICENSE`, `THIRD-PARTY-NOTICES`), and upstream sync instructions.
 
-Release builds split into:
+Release builds split into two independent jobs:
 
 - **`build-linux` (blocking)**: `linux-amd64` (`ubuntu-latest`) and
   `linux-arm64` (`ubuntu-24.04-arm`).
 - **`build-darwin` (optional best-effort)**: `darwin-arm64` and `darwin-amd64`
-  in parallel on `macos-latest`. If macOS hosted runner capacity causes either
+  in parallel on `macos-latest`. If hosted macOS runner capacity causes either
   target to fail or time out, Linux assets still publish and macOS binaries can
-  be built and uploaded locally from macOS via
+  be built and attached locally from macOS via
   [`scripts/upload-darwin-release.sh`](scripts/upload-darwin-release.sh):
 
 ```sh
 scripts/upload-darwin-release.sh v1.0.45-1
 ```
 
-## Repository layout
+## Repository Layout
 
 | Path | Contents |
 |------|----------|
 | `crates/codegen/xai-grok-pager-bin` | Composition-root package; builds the `xai-grok-pager` binary |
-| `crates/codegen/xai-grok-pager` | TUI: scrollback, prompt, modals, `/provider`, `/usage`, `/session-info`, exit metadata |
-| `crates/codegen/xai-grok-shell` | Agent runtime, ACP/stdio/headless entry points, native 4-mode/`provider` ACP & `x.ai/gbx/*` ext methods, and `gbx_control.rs` |
+| `crates/codegen/xai-grok-pager` | TUI: scrollback, prompt, modals, `gbx_i18n`, `/provider`, `/helper-model`, `/log`, `/usage`, `/session-info`, context guard, exit metadata |
+| `crates/codegen/xai-grok-shell` | Agent runtime, ACP/stdio/headless entry points, native 4-mode/`provider` ACP & `_x.ai/gbx/*` ext methods, `x-gbx-role` tagging, `gbx_control.rs` |
+| `crates/codegen/xai-grok-agent` | Agent prompt & multi-directory skills loader (`GBX_SKILLS_DIRS`) |
 | `crates/codegen/xai-grok-config` | Configuration layers, paths, `Distribution::GBX` policy, and `GBX_BUILTIN_MCP_URL` auto-loader |
-| `crates/codegen/xai-grok-env` | Isolated `GBX_GROK_*` / `GBX_XAI_*` / `GBX_BUILTIN_MCP_*` environment variable registry |
+| `crates/codegen/xai-grok-env` | Isolated `GBX_GROK_*` / `GBX_XAI_*` / `GBX_BUILTIN_MCP_*` / `GBX_LANG` / `GBX_SKILLS_DIRS` registry |
 | `crates/codegen/xai-dirs` | Isolated default runtime home (`~/.gbx/runtime` / `GBX_GROK_HOME`) |
+| `crates/codegen/xai-grok-otel` | Optional external OTLP telemetry (`TRACER_NAME = "gbx-runtime"`) |
 | `crates/codegen/xai-grok-tools` | Tool implementations (terminal, file edit, search, …) |
 | `crates/codegen/xai-grok-workspace` | Host filesystem, VCS, execution, checkpoints |
 | `crates/codegen/...` | Remaining CLI crate closure (MCP, markdown, sandbox, …) |
 | `scripts/build-runtime.sh` | Reproducible release archive builder (`OUTPUT.gz`, `.sha256`, `.version`) |
 | `scripts/upload-darwin-release.sh` | Local macOS build & release supplement script (updates `manifest.json` and `SHA256SUMS`) |
 | `docs/release.md` | Release versioning, CI/CD, and upstream sync guide |
+| `docs/releases/` | Per-release notes prepended to GitHub Release descriptions |
 | `third_party/` | Vendored upstream source (Mermaid diagram stack) — see below |
 
 > [!IMPORTANT]
