@@ -107,11 +107,14 @@ pub type AcpClientGatewayReceiver = AcpGatewayReceiver<acp::ClientSide, acp::Cli
 pub type AcpClientGatewaySender = AcpGatewaySender<acp::ClientSide>;
 
 fn before_request<T: AcpRequest>(args: &AcpArgs<T>, tracing: bool) -> Option<String> {
-    tracing.then(|| {
+    (tracing && tracing::enabled!(tracing::Level::DEBUG)).then(|| {
         let method = crate::common::compact_json(&args.method_name());
         tracing::debug!(
             "sending {method} request: {}",
-            crate::common::compact_json(&args.request)
+            crate::common::compact_json_preview(
+                &args.request,
+                crate::common::GATEWAY_LOG_MAX_BYTES
+            )
         );
         method
     })
@@ -122,12 +125,17 @@ fn after_request<T: Serialize>(
     response: AcpResult<T>,
     method: Option<String>,
 ) -> bool {
-    if let Some(method) = method {
+    if let Some(method) = method
+        && tracing::enabled!(tracing::Level::DEBUG)
+    {
         match response {
             Ok(ref response) => {
                 tracing::debug!(
                     "received {method} response: {}",
-                    crate::common::compact_json(&response)
+                    crate::common::compact_json_preview(
+                        &response,
+                        crate::common::GATEWAY_LOG_MAX_BYTES
+                    )
                 );
             }
             Err(ref err) => {
@@ -371,11 +379,11 @@ impl<S: AcpSide> AcpGatewaySender<S> {
         T: AcpRequest,
         S::OutMessage: From<AcpArgs<T>>,
     {
-        if self.tracing {
+        if self.tracing && tracing::enabled!(tracing::Level::DEBUG) {
             let method = crate::common::compact_json(&request.method_name());
             tracing::debug!(
                 "received {method} request: {}",
-                crate::common::compact_json(&request)
+                crate::common::compact_json_preview(&request, crate::common::GATEWAY_LOG_MAX_BYTES)
             );
         }
         acp_send(request, &self.tx).await

@@ -727,7 +727,10 @@ pub struct TaskOutputToolInput {
     #[schemars(
         description = "Max wait time in milliseconds, up to {max_wait_ms}. A positive value waits for completion; omit or pass 0 for a non-blocking status poll."
     )]
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_lenient::deserialize_lenient_u64"
+    )]
     pub timeout_ms: Option<u64>,
 }
 
@@ -935,7 +938,10 @@ pub struct WaitTasksToolInput {
     /// Carries the same `{max_wait_ms}` marker as `TaskOutputToolInput`: this
     /// tool blocks on the same ceiling, so it needs the same resolved bound.
     #[schemars(description = "Max wait time in milliseconds, up to {max_wait_ms}")]
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_lenient::deserialize_lenient_u64"
+    )]
     pub timeout_ms: Option<u64>,
 }
 
@@ -2411,5 +2417,41 @@ mod tests {
             "review",
             "review the diff",
         ));
+    }
+
+    #[test]
+    fn task_output_and_wait_tasks_accept_stringified_timeout_ms() {
+        let parsed: TaskOutputToolInput =
+            serde_json::from_str(r#"{"task_ids":["t1"],"timeout_ms":"20000"}"#).unwrap();
+        assert_eq!(parsed.task_ids, vec!["t1"]);
+        assert_eq!(parsed.timeout_ms, Some(20_000));
+
+        let parsed_int: TaskOutputToolInput =
+            serde_json::from_str(r#"{"task_ids":["t1"],"timeout_ms":5000}"#).unwrap();
+        assert_eq!(parsed_int.timeout_ms, Some(5_000));
+
+        let parsed_omitted: TaskOutputToolInput =
+            serde_json::from_str(r#"{"task_ids":["t1"]}"#).unwrap();
+        assert_eq!(parsed_omitted.timeout_ms, None);
+
+        let parsed_null: TaskOutputToolInput =
+            serde_json::from_str(r#"{"task_ids":["t1"],"timeout_ms":null}"#).unwrap();
+        assert_eq!(parsed_null.timeout_ms, None);
+
+        assert!(
+            serde_json::from_str::<TaskOutputToolInput>(
+                r#"{"task_ids":["t1"],"timeout_ms":"not-a-number"}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<TaskOutputToolInput>(r#"{"task_ids":["t1"],"timeout_ms":"-5"}"#)
+                .is_err()
+        );
+
+        let wait_parsed: WaitTasksToolInput =
+            serde_json::from_str(r#"{"task_ids":["t1"],"mode":"wait_any","timeout_ms":"15000"}"#)
+                .unwrap();
+        assert_eq!(wait_parsed.timeout_ms, Some(15_000));
     }
 }
