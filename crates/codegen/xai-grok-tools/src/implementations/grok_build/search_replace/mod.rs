@@ -68,6 +68,7 @@ pub(crate) const EMPTY_OLD_STRING_GUARD_SENTENCE: &str =
 /// Input for the search_replace tool.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub struct SearchReplaceInput {
+    #[serde(alias = "path", alias = "target_file")]
     #[schemars(
         description = "The path to the file to modify. You can use either a relative path in the workspace or an absolute path."
     )]
@@ -2644,5 +2645,22 @@ neutTest_set);
             }
             other => panic!("Expected EditsApplied, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn search_replace_input_accepts_path_and_target_file_aliases() {
+        let via_path: SearchReplaceInput =
+            serde_json::from_str(r#"{"path":"a.rs","old_string":"x","new_string":"y"}"#).unwrap();
+        assert_eq!(via_path.file_path, "a.rs");
+
+        let via_target: SearchReplaceInput =
+            serde_json::from_str(r#"{"target_file":"b.rs","old_string":"x","new_string":"y"}"#)
+                .unwrap();
+        assert_eq!(via_target.file_path, "b.rs");
+
+        let via_canonical: SearchReplaceInput =
+            serde_json::from_str(r#"{"file_path":"c.rs","old_string":"x","new_string":"y"}"#)
+                .unwrap();
+        assert_eq!(via_canonical.file_path, "c.rs");
     }
 }

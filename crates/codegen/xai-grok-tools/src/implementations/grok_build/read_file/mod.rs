@@ -130,7 +130,7 @@ fn schema_default_offset() -> Option<i64> {
 }
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub struct ReadFileInput {
-    #[serde(rename = "target_file")]
+    #[serde(rename = "target_file", alias = "file_path", alias = "path")]
     #[schemars(
         description = "The path of the file to read. You can use either a relative path in the workspace or an absolute path. If an absolute path is provided, it will be preserved as is."
     )]
@@ -3147,5 +3147,19 @@ pub fn verify(req: &HttpRequest) -> Result<Claims, Error> {
         assert_eq!(stored_read_offset(Some(0)), Some(0));
         assert_eq!(stored_read_offset(Some(4)), Some(4));
         assert_eq!(stored_read_offset(None), None);
+    }
+
+    #[test]
+    fn read_file_input_accepts_file_path_and_path_aliases() {
+        let via_file_path: ReadFileInput =
+            serde_json::from_str(r#"{"file_path":"src/main.rs"}"#).unwrap();
+        assert_eq!(via_file_path.path, "src/main.rs");
+
+        let via_path: ReadFileInput = serde_json::from_str(r#"{"path":"README.md"}"#).unwrap();
+        assert_eq!(via_path.path, "README.md");
+
+        let via_canonical: ReadFileInput =
+            serde_json::from_str(r#"{"target_file":"Cargo.toml"}"#).unwrap();
+        assert_eq!(via_canonical.path, "Cargo.toml");
     }
 }
